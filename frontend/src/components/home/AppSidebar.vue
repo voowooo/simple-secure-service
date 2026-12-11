@@ -25,8 +25,8 @@ const menuItems = computed<{ label: string; to: RouteLocationRaw }[]>(() => {
 
 <template>
   <aside class="flex flex-col gap-6 rounded-2xl p-6 shadow-sm min-[900px]:sticky min-[900px]:top-6 min-[900px]:min-h-[calc(100vh-3rem)]">
-    <RouterLink :to="{ name: 'home' }" class="block" aria-label="ЭТОСТЬ — на главную">
-      <AppLogo size="md" subtitle="ETOST" />
+    <RouterLink :to="{ name: 'home' }" class="w-full flex justify-center" aria-label="ЭТОСТЬ — на главную">
+      <AppLogo size="md" subtitle="ETOST" spin />
     </RouterLink>
 
     <nav class="flex flex-row flex-wrap gap-1 min-[900px]:flex-col" aria-label="Главное меню">
