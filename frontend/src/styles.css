@@ -2,15 +2,25 @@
 
 body {
     background-color: var(--color-bg);
+
+    color: var(--color-text-secondary);
 }
 
 @theme {
-    --color-bg: #C7B7A3;
-    --color-secondary: #E8D8C4;
-    --color-dark-red: #561C24;
+    --color-bg: #000;
+    --color-block: #1C1C1C;
+    --color-btn-primary-bg: #ffffff;
 
-    --container-main: 1200px;
-    
+    --color-text-primary: #f5f5f5;
+    --color-text-secondary: rgba(255, 255, 255, .5);
+    --color-btn-primary-text: #000000;
+
+    --container-main: 1800px;
+
+    --container-center-content: 650px;
+
+    --radius-radius-default: 10px;
+
 
     --animate-spin-3d: spin-3d 5s linear infinite;
 

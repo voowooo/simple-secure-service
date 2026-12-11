@@ -1,0 +1,116 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import AlertMessage from '../components/AlertMessage.vue'
+import SupabaseConfigNotice from '../components/SupabaseConfigNotice.vue'
+import PostFeed from '../components/posts/PostFeed.vue'
+import ProfileHeader from '../components/profile/ProfileHeader.vue'
+import { useAuth } from '../composables/useAuth'
+import { usePosts } from '../composables/usePosts'
+
+const router = useRouter()
+const { user, isReady, signOut } = useAuth()
+const {
+  posts: userPosts,
+  isLoading: arePostsLoading,
+  isSubmitting: isPostSubmitting,
+  errorMessage: postsError,
+  loadPosts,
+  createPost,
+  updatePost,
+  deletePost,
+} = usePosts()
+
+const isSigningOut = ref(false)
+const signOutError = ref('')
+
+const displayName = computed(() => user.value?.email?.split('@')[0] ?? 'Пользователь')
+const initials = computed(() => displayName.value.charAt(0).toUpperCase() || '?')
+
+const memberSince = computed(() => {
+  if (!user.value?.created_at) return '—'
+
+  return new Date(user.value.created_at).toLocaleDateString('ru-RU', {
+    dateStyle: 'long',
+  })
+})
+
+watch(
+  () => [isReady.value, user.value?.id] as const,
+  ([ready, userId]) => {
+    if (ready && userId) {
+      void loadPosts(userId)
+    }
+  },
+  { immediate: true },
+)
+
+function reloadOwnPosts() {
+  if (user.value) {
+    void loadPosts(user.value.id)
+  }
+}
+
+async function handleSignOut() {
+  if (isSigningOut.value) return
+
+  isSigningOut.value = true
+  signOutError.value = ''
+
+  try {
+    await signOut()
+    await router.push({ name: 'home' })
+  } catch {
+    signOutError.value = 'Не удалось выйти из аккаунта.'
+  } finally {
+    isSigningOut.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="mx-auto flex max-w-center-content flex-col gap-4">
+    <SupabaseConfigNotice />
+
+    <p v-if="!isReady" class="rounded-2xl bg-block p-6 text-sm text-secondary">
+      Загружаем профиль…
+    </p>
+
+    <template v-else-if="user">
+      <ProfileHeader
+        :display-name="displayName"
+        :email="user.email"
+        :user-id="user.id"
+        :member-since="memberSince"
+        :initials="initials"
+        :is-signing-out="isSigningOut"
+        @sign-out="handleSignOut"
+      />
+
+      <AlertMessage v-if="signOutError" variant="error">
+        {{ signOutError }}
+      </AlertMessage>
+
+      <PostFeed
+        title="Мои посты"
+        subtitle="Записи, опубликованные в профиле."
+        :posts="userPosts"
+        :current-user-id="user.id"
+        :loading="arePostsLoading"
+        :submitting="isPostSubmitting"
+        :error="postsError"
+        can-publish
+        empty-text="У вас пока нет постов. Опубликуйте первую запись."
+        composer-placeholder="Напишите что-нибудь для своего профиля…"
+        :on-create="createPost"
+        :on-save="updatePost"
+        :on-delete="deletePost"
+        @retry="reloadOwnPosts"
+      />
+    </template>
+
+    <p v-else class="rounded-2xl bg-block p-6 text-sm text-secondary">
+      Не удалось загрузить профиль. Попробуйте войти снова.
+    </p>
+  </div>
+</template>

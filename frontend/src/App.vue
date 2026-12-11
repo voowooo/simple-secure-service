@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import Header from './components/Header.vue';
-
+import AppLayout from './components/AppLayout.vue'
 </script>
 
 <template>
-    <Header />
-    <main>
-        <RouterView />
-    </main>
+  <AppLayout>
+    <RouterView />
+  </AppLayout>
 </template>
