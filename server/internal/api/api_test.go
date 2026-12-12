@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	testUserID = "11111111-1111-4111-8111-111111111111"
-	testEmail  = "alice@example.com"
-	testToken  = "valid-user-token"
-	testAPIKey = "publishable-key"
-	testPostID = "22222222-2222-4222-8222-222222222222"
+	testUserID     = "11111111-1111-4111-8111-111111111111"
+	testEmail      = "alice@example.com"
+	testToken      = "valid-user-token"
+	testAPIKey     = "publishable-key"
+	testPostID     = "22222222-2222-4222-8222-222222222222"
+	testSpotifyURL = "https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F?si=849329e6551f4c54"
 )
 
 type upstreamRequest struct {
@@ -102,12 +103,43 @@ func (f *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Query().Get("id"), "eq.")
 		_ = json.NewEncoder(w).Encode([]map[string]string{{"id": id}})
 
+	case r.URL.Path == "/rest/v1/profiles" && r.Method == http.MethodGet:
+		id := strings.TrimPrefix(r.URL.Query().Get("id"), "eq.")
+		if id != f.userID {
+			_ = json.NewEncoder(w).Encode([]supabase.Profile{})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]supabase.Profile{{
+			ID:              f.userID,
+			Avatar:          "😎",
+			Bio:             "Люблю музыку",
+			SpotifyTrackURL: testSpotifyURL,
+			CreatedAt:       "2026-12-01T10:00:00Z",
+		}})
+
 	case r.URL.Path == "/rest/v1/profiles" && r.Method == http.MethodPost:
-		var payload map[string]string
+		var payload map[string]any
 		_ = json.Unmarshal(body, &payload)
-		_ = json.NewEncoder(w).Encode([]map[string]string{{
-			"id":     payload["id"],
-			"avatar": payload["avatar"],
+
+		id, _ := payload["id"].(string)
+		avatar, _ := payload["avatar"].(string)
+		bio, _ := payload["bio"].(string)
+		spotifyTrackURL, _ := payload["spotify_track_url"].(string)
+		if avatar == "" {
+			avatar = "🙂"
+		}
+
+		var link any
+		if spotifyTrackURL != "" {
+			link = spotifyTrackURL
+		}
+
+		_ = json.NewEncoder(w).Encode([]map[string]any{{
+			"id":                id,
+			"avatar":            avatar,
+			"bio":               bio,
+			"spotify_track_url": link,
+			"created_at":        "2026-12-01T10:00:00Z",
 		}})
 
 	default:
@@ -251,6 +283,7 @@ func TestProtectedRoutesRejectMissingToken(t *testing.T) {
 		{http.MethodPatch, "/api/posts/" + testPostID},
 		{http.MethodDelete, "/api/posts/" + testPostID},
 		{http.MethodPut, "/api/me/avatar"},
+		{http.MethodPut, "/api/me/profile"},
 	}
 
 	for _, route := range routes {
@@ -445,6 +478,9 @@ func TestAvatarWhitelist(t *testing.T) {
 	if !strings.Contains(save.Body, `"avatar":"🚀"`) {
 		t.Fatalf("profile call does not contain the avatar: %s", save.Body)
 	}
+	if strings.Contains(save.Body, `"bio"`) || strings.Contains(save.Body, `"spotify_track_url"`) {
+		t.Fatalf("avatar call must not overwrite profile details: %s", save.Body)
+	}
 	if save.Authorization != "Bearer "+testToken {
 		t.Fatalf("profile call used %q, want the user token", save.Authorization)
 	}
@@ -511,6 +547,153 @@ func TestAvatarAcceptsJSONSurrogatePair(t *testing.T) {
 	save := calls[len(calls)-1]
 	if !strings.Contains(save.Body, `"avatar":"😎"`) {
 		t.Fatalf("decoded avatar was not forwarded correctly: %s", save.Body)
+	}
+}
+
+func TestPublicProfile(t *testing.T) {
+	server, fake := newTestServer(t)
+
+	resp := doRequest(t, server, http.MethodGet, "/api/profiles/"+testUserID, "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	payload := decodeMap(t, resp)
+	saved, ok := payload["profile"].(map[string]any)
+	if !ok {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if saved["bio"] != "Люблю музыку" || saved["spotify_track_url"] != testSpotifyURL {
+		t.Fatalf("profile = %#v", saved)
+	}
+
+	calls := fake.snapshot()
+	list := calls[len(calls)-1]
+	if list.Authorization != "Bearer "+testAPIKey {
+		t.Fatalf("public profile read used %q, want the publishable key", list.Authorization)
+	}
+	if !strings.Contains(list.Query, "id=eq."+testUserID) {
+		t.Fatalf("profile query = %s", list.Query)
+	}
+
+	// A user without a profile row still gets public defaults, not an error.
+	otherID := "33333333-3333-4333-8333-333333333333"
+	resp = doRequest(t, server, http.MethodGet, "/api/profiles/"+otherID, "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("missing profile status = %d, want 200", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["profile"].(map[string]any)["id"] != otherID {
+		t.Fatalf("default profile payload = %#v", payload)
+	}
+
+	before := fake.count(http.MethodGet, "/rest/v1/profiles")
+	resp = doRequest(t, server, http.MethodGet, "/api/profiles/not-a-uuid", "", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("malformed profile status = %d, want 404", resp.StatusCode)
+	}
+	if got := fake.count(http.MethodGet, "/rest/v1/profiles"); got != before {
+		t.Fatalf("malformed profile id reached the database")
+	}
+}
+
+func TestUpdateProfileValidatesBioAndSpotifyURL(t *testing.T) {
+	server, fake := newTestServer(t)
+
+	resp := doRequest(t, server, http.MethodPut, "/api/me/profile", testToken, map[string]string{
+		"bio":               "  Люблю музыку  ",
+		"spotify_track_url": testSpotifyURL,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	payload := decodeMap(t, resp)
+	saved, ok := payload["profile"].(map[string]any)
+	if !ok {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if saved["bio"] != "Люблю музыку" {
+		t.Fatalf("bio = %#v, want trimmed value", saved["bio"])
+	}
+	if saved["spotify_track_url"] != testSpotifyURL {
+		t.Fatalf("spotify link = %#v", saved["spotify_track_url"])
+	}
+
+	calls := fake.snapshot()
+	upsert := calls[len(calls)-1]
+	if upsert.Path != "/rest/v1/profiles" || upsert.Method != http.MethodPost {
+		t.Fatalf("unexpected profile call %#v", upsert)
+	}
+	if !strings.Contains(upsert.Query, "on_conflict=id") {
+		t.Fatalf("upsert query = %s", upsert.Query)
+	}
+	if upsert.Authorization != "Bearer "+testToken {
+		t.Fatalf("profile call used %q, want the user token", upsert.Authorization)
+	}
+	if !strings.Contains(upsert.Body, `"id":"`+testUserID+`"`) {
+		t.Fatalf("profile call does not use the verified user id: %s", upsert.Body)
+	}
+	if !strings.Contains(upsert.Body, `"spotify_track_url":"`+testSpotifyURL+`"`) {
+		t.Fatalf("profile call does not contain the link: %s", upsert.Body)
+	}
+	if strings.Contains(upsert.Body, `"avatar"`) {
+		t.Fatalf("profile details call must not overwrite the avatar: %s", upsert.Body)
+	}
+
+	before := fake.count(http.MethodPost, "/rest/v1/profiles")
+
+	invalidBio := strings.Repeat("я", 101)
+	resp = doRequest(t, server, http.MethodPut, "/api/me/profile", testToken, map[string]string{
+		"bio": invalidBio,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("long bio status = %d, want 400", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["error"] != "invalid_bio" {
+		t.Fatalf("long bio payload = %#v", payload)
+	}
+
+	invalidLinks := []string{
+		"http://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F",
+		"https://open.spotify.com/album/14rFTLv2L9tZ0CdOIiMX6F",
+		"https://open.spotify.com/track/short",
+		"https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F/extra",
+		"https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F?si=abc&si=def",
+		"https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F?utm_source=copy-link",
+		"https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F#fragment",
+		"https://example.com/track/14rFTLv2L9tZ0CdOIiMX6F",
+		"https://open.spotify.com.evil.example/track/14rFTLv2L9tZ0CdOIiMX6F",
+	}
+	for _, link := range invalidLinks {
+		resp := doRequest(t, server, http.MethodPut, "/api/me/profile", testToken, map[string]string{
+			"spotify_track_url": link,
+		})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("link %q status = %d, want 400", link, resp.StatusCode)
+		}
+		if payload := decodeMap(t, resp); payload["error"] != "invalid_spotify_url" {
+			t.Fatalf("link %q payload = %#v", link, payload)
+		}
+	}
+
+	if got := fake.count(http.MethodPost, "/rest/v1/profiles"); got != before {
+		t.Fatalf("invalid profile data reached the database: %d new calls", got-before)
+	}
+
+	// Empty values clear both fields and are valid.
+	resp = doRequest(t, server, http.MethodPut, "/api/me/profile", testToken, map[string]string{
+		"bio":               "",
+		"spotify_track_url": "",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("empty profile status = %d, want 200", resp.StatusCode)
+	}
+
+	resp = doRequest(t, server, http.MethodPut, "/api/me/profile", testToken, map[string]string{
+		"bio":               "ok",
+		"spotify_track_url": testSpotifyURL,
+		"role":              "admin",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("extra field status = %d, want 400", resp.StatusCode)
 	}
 }
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { MAX_POST_LENGTH } from '../../composables/usePosts'
 import { isEmojiAvatar } from '../../lib/avatar'
 import { formatPostTime, wasEdited } from '../../lib/post-time'
@@ -20,7 +21,9 @@ const confirmingDelete = ref(false)
 const draft = ref(props.post.content)
 
 const canManage = computed(
-  () => Boolean(props.currentUserId) && props.currentUserId === props.post.author_id,
+  () =>
+    Boolean(props.currentUserId && props.onSave && props.onDelete) &&
+    props.currentUserId === props.post.author_id,
 )
 
 const authorInitial = computed(() => props.post.author_name.charAt(0).toUpperCase() || '?')
@@ -88,17 +91,28 @@ async function remove() {
 <template>
   <article class="rounded-2xl bg-block p-6 shadow-sm">
     <div class="flex items-start gap-3">
-      <div
-        class="flex size-10 shrink-0 items-center justify-center rounded-full bg-bg text-text-primary"
-        :class="avatarIsEmoji ? 'text-2xl leading-none' : 'text-sm font-bold'"
-        aria-hidden="true"
+      <RouterLink
+        :to="{ name: 'user-profile', params: { id: post.author_id } }"
+        class="shrink-0 rounded-full transition hover:opacity-80"
+        :aria-label="`Профиль ${post.author_name}`"
       >
-        {{ avatarText }}
-      </div>
+        <div
+          class="flex size-10 items-center justify-center rounded-full bg-bg text-text-primary"
+          :class="avatarIsEmoji ? 'text-2xl leading-none' : 'text-sm font-bold'"
+          aria-hidden="true"
+        >
+          {{ avatarText }}
+        </div>
+      </RouterLink>
 
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <span class="font-semibold text-text-primary">{{ post.author_name }}</span>
+          <RouterLink
+            :to="{ name: 'user-profile', params: { id: post.author_id } }"
+            class="font-semibold text-text-primary hover:underline"
+          >
+            {{ post.author_name }}
+          </RouterLink>
           <span class="text-xs text-secondary">
             {{ timeLabel }}
             <template v-if="edited"> · изменён</template>

@@ -36,6 +36,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'Профиль', requiresAuth: true },
   },
   {
+    path: '/users/:id',
+    name: 'user-profile',
+    component: () => import('../views/UserProfileView.vue'),
+    meta: { title: 'Профиль пользователя' },
+  },
+  {
     path: '/account',
     redirect: { name: 'profile' },
   },

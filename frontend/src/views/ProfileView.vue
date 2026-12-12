@@ -5,10 +5,12 @@ import AlertMessage from '../components/AlertMessage.vue'
 import SupabaseConfigNotice from '../components/SupabaseConfigNotice.vue'
 import PostFeed from '../components/posts/PostFeed.vue'
 import AvatarPicker from '../components/profile/AvatarPicker.vue'
+import ProfileDetailsForm from '../components/profile/ProfileDetailsForm.vue'
 import ProfileHeader from '../components/profile/ProfileHeader.vue'
 import { useAuth } from '../composables/useAuth'
 import { useAvatar } from '../composables/useAvatar'
 import { usePosts } from '../composables/usePosts'
+import { useProfile } from '../composables/useProfile'
 
 const router = useRouter()
 const { user, isReady, signOut } = useAuth()
@@ -33,6 +35,15 @@ const {
   updatePost,
   deletePost,
 } = usePosts()
+const {
+  profile,
+  isLoading: isProfileLoading,
+  isSaving: isProfileSaving,
+  errorMessage: profileError,
+  successMessage: profileSuccess,
+  loadProfile,
+  saveProfile,
+} = useProfile()
 
 const isSigningOut = ref(false)
 const signOutError = ref('')
@@ -58,6 +69,7 @@ watch(
     if (ready && userId) {
       void loadPosts(userId)
       void loadAvatar(userId)
+      void loadProfile(userId)
     }
   },
   { immediate: true },
@@ -102,8 +114,21 @@ async function handleSignOut() {
         :member-since="memberSince"
         :initials="initials"
         :avatar="avatar"
+        :bio="profile?.bio ?? ''"
+        :spotify-track-url="profile?.spotify_track_url ?? ''"
         :is-signing-out="isSigningOut"
+        is-owner
         @sign-out="handleSignOut"
+      />
+
+      <ProfileDetailsForm
+        :bio="profile?.bio ?? ''"
+        :spotify-track-url="profile?.spotify_track_url ?? ''"
+        :saving="isProfileSaving"
+        :loading="isProfileLoading"
+        :error="profileError"
+        :success="profileSuccess"
+        :on-save="saveProfile"
       />
 
       <AvatarPicker
@@ -122,7 +147,6 @@ async function handleSignOut() {
 
       <PostFeed
         title="Мои посты"
-        subtitle="Записи, опубликованные в профиле."
         :posts="userPosts"
         :current-user-id="user.id"
         :current-user-avatar="avatar"

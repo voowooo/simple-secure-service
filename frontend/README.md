@@ -41,10 +41,10 @@ email and the session starts after they follow the link. If it is disabled,
 
 ## Backend API
 
-The Go server in `server/` handles posts and avatar updates. It validates the
-Supabase access token on every protected request and forwards that same token
-to PostgREST, so RLS remains the database-level authority. No `service_role`
-key or database password is needed.
+The Go server in `server/` handles posts, avatar and profile detail updates. It
+validates the Supabase access token on every protected request and forwards that
+same token to PostgREST, so RLS remains the database-level authority. No
+`service_role` key or database password is needed.
 
 ```bash
 cd server
@@ -114,6 +114,32 @@ state is managed by `frontend/src/composables/useAvatar.ts`. It loads the
 allowed list from `GET /api/avatars` and saves through `PUT /api/me/avatar`.
 The same avatar is shown in `ProfileHeader` and on the user's posts in the feed.
 
+## Profile details
+
+The profile also has a short description and one Spotify track link. Apply the
+third migration before using them:
+
+```text
+supabase/migrations/20261212120000_add_profile_details.sql
+```
+
+- `bio` is public, at most 100 characters and cannot contain control characters.
+- `spotify_track_url` is public and must be a single track link:
+  `https://open.spotify.com/track/<id>` with an optional `?si=` parameter.
+  Album, playlist, artist and third-party links are rejected.
+- Everyone can read these fields through `GET /api/profiles/{id}`. Only the
+  owner can change them through `PUT /api/me/profile`; RLS enforces the same rule.
+- The Go server validates both values before the database call. The database
+  constraints are a second layer.
+- `/profile` is the editable own profile. `/users/:id` is the public read-only
+  profile linked from every post.
+
+`frontend/src/components/profile/ProfileDetailsForm.vue` edits the fields,
+`useProfile.ts` loads and saves them, and `UserProfileView.vue` renders a public
+profile. The public page shows the display name from the user's posts and never
+exposes the email. A saved Spotify track is rendered as an embedded player
+(`https://open.spotify.com/embed/track/...`) rather than an external link.
+
 ### Deploying
 
 Because the app uses HTML5 history routing, the static host must serve
@@ -148,10 +174,13 @@ Home page:
 
 Profile page:
 
-- `ProfileHeader` — информация о пользователе, аватар и выход из аккаунта.
+- `ProfileHeader` — публичная карточка пользователя: аватар, описание, трек.
+- `ProfileDetailsForm` — редактирование описания и ссылки на трек.
 - `AvatarPicker` — выбор эмодзи из списка, который отдаёт сервер.
+- `useProfile` — загрузка публичного профиля и сохранение своих данных.
 - `useAvatar` — загрузка аватара и сохранение через Go API; сервер проверяет whitelist.
 - `PostFeed` — форма публикации и посты пользователя под карточкой профиля.
+- `UserProfileView` — публичная страница `/users/:id` без кнопок редактирования.
 
 ## Posts security
 

@@ -32,7 +32,7 @@ async function selectAvatar(avatar: string) {
       <div>
         <h2 id="avatar-picker-title" class="text-xl font-bold text-text-primary">Аватар</h2>
         <p class="mt-1 text-sm text-secondary">
-          Выберите один из доступных эмодзи. Список вариантов задаёт сервер.
+          Выберите один из доступных эмодзи.
         </p>
       </div>
 

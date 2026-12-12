@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"simple-secure-service/server/internal/avatars"
+	profilevalidation "simple-secure-service/server/internal/profile"
 	"simple-secure-service/server/internal/supabase"
 )
 
@@ -39,6 +40,71 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"id":    user.ID,
 		"email": user.Email,
 	})
+}
+
+func (s *Server) handleGetProfile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		respondError(w, http.StatusNotFound, "not_found")
+		return
+	}
+
+	saved, err := s.db.GetProfile(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, supabase.ErrNotFound) {
+			// A user may exist without a profile row. Return the public
+			// defaults instead of exposing whether a row exists.
+			respondJSON(w, http.StatusOK, map[string]any{
+				"profile": supabase.Profile{ID: id, Avatar: avatars.Default},
+			})
+			return
+		}
+
+		s.upstreamError(w, r, err)
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{"profile": saved})
+}
+
+func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	var request struct {
+		Bio             string `json:"bio"`
+		SpotifyTrackURL string `json:"spotify_track_url"`
+	}
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+
+	bio, ok := profilevalidation.NormalizeBio(request.Bio)
+	if !ok {
+		respondError(w, http.StatusBadRequest, "invalid_bio")
+		return
+	}
+
+	spotifyTrackURL, ok := profilevalidation.NormalizeSpotifyTrackURL(request.SpotifyTrackURL)
+	if !ok {
+		respondError(w, http.StatusBadRequest, "invalid_spotify_url")
+		return
+	}
+
+	saved, err := s.db.UpsertProfileDetails(r.Context(), user.Token, user.ID, bio, spotifyTrackURL)
+	if err != nil {
+		s.writeDBError(w, r, err)
+		return
+	}
+	if saved.ID != user.ID {
+		s.upstreamError(w, r, errors.New("updated profile does not match the verified user"))
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{"profile": saved})
 }
 
 func (s *Server) handleListPosts(w http.ResponseWriter, r *http.Request) {

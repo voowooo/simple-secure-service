@@ -45,6 +45,14 @@ type Post struct {
 	UpdatedAt  string `json:"updated_at"`
 }
 
+type Profile struct {
+	ID              string `json:"id"`
+	Avatar          string `json:"avatar"`
+	Bio             string `json:"bio"`
+	SpotifyTrackURL string `json:"spotify_track_url"`
+	CreatedAt       string `json:"created_at"`
+}
+
 // Client talks to Supabase Auth and PostgREST.
 //
 // Data requests carry the end user's access token. That means Postgres RLS
@@ -90,6 +98,29 @@ func (c *Client) GetUser(ctx context.Context, token string) (User, error) {
 	}
 
 	return user, nil
+}
+
+func (c *Client) GetProfile(ctx context.Context, userID string) (Profile, error) {
+	query := url.Values{}
+	query.Set("select", "id,avatar,bio,spotify_track_url,created_at")
+	query.Set("id", "eq."+userID)
+	query.Set("limit", "1")
+
+	resp, err := c.request(ctx, http.MethodGet, "/rest/v1/profiles?"+query.Encode(), "", nil, "")
+	if err != nil {
+		return Profile{}, err
+	}
+	defer resp.Body.Close()
+
+	var profiles []Profile
+	if err := decodeLimited(resp.Body, &profiles); err != nil {
+		return Profile{}, fmt.Errorf("supabase: decode profile: %w", err)
+	}
+	if len(profiles) == 0 {
+		return Profile{}, ErrNotFound
+	}
+
+	return profiles[0], nil
 }
 
 func (c *Client) ListPosts(ctx context.Context, authorID string) ([]Post, error) {
@@ -222,6 +253,44 @@ func (c *Client) UpsertAvatar(ctx context.Context, token, userID, avatar string)
 	}
 
 	return nil
+}
+
+func (c *Client) UpsertProfileDetails(ctx context.Context, token, userID, bio, spotifyTrackURL string) (Profile, error) {
+	query := url.Values{}
+	query.Set("on_conflict", "id")
+	query.Set("select", "id,avatar,bio,spotify_track_url,created_at")
+
+	payload := map[string]any{
+		"id":                userID,
+		"bio":               bio,
+		"spotify_track_url": nil,
+	}
+	if spotifyTrackURL != "" {
+		payload["spotify_track_url"] = spotifyTrackURL
+	}
+
+	resp, err := c.request(
+		ctx,
+		http.MethodPost,
+		"/rest/v1/profiles?"+query.Encode(),
+		token,
+		payload,
+		"resolution=merge-duplicates,return=representation",
+	)
+	if err != nil {
+		return Profile{}, err
+	}
+	defer resp.Body.Close()
+
+	var rows []Profile
+	if err := decodeLimited(resp.Body, &rows); err != nil {
+		return Profile{}, fmt.Errorf("supabase: decode profile: %w", err)
+	}
+	if len(rows) != 1 || rows[0].ID != userID {
+		return Profile{}, fmt.Errorf("supabase: unexpected profile response")
+	}
+
+	return rows[0], nil
 }
 
 func (c *Client) request(ctx context.Context, method, path, token string, payload any, prefer string) (*http.Response, error) {

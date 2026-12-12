@@ -30,6 +30,7 @@ var allowed = [...]string{
 	"💎",
 	"🧠",
 	"👾",
+	"💿",
 }
 
 var allowedSet = func() map[string]struct{} {
