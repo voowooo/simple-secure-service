@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { supabase } from '../lib/supabase'
-import { getPostErrorMessage } from '../lib/post-errors'
+import { apiRequest, getApiErrorMessage } from '../lib/api'
 import type { Post } from '../types/post'
 
 export const MAX_POST_LENGTH = 2000
@@ -12,23 +12,36 @@ export function usePosts() {
   const errorMessage = ref('')
 
   /**
-   * Validate the current token with the Auth server before a write.
-   *
-   * This is a UX/early check only. The authoritative check is RLS in Postgres:
-   * every write is re-authorized there against auth.uid().
+   * Attach public profile avatars to posts. Optional data: if the profiles
+   * query fails, posts still render with the author's initial.
    */
-  async function requireServerUser() {
-    if (!supabase) {
-      throw new Error('Supabase не настроен. Проверьте frontend/.env.')
+  async function attachAvatars(list: Post[]): Promise<Post[]> {
+    if (!supabase || !list.length) return list
+
+    const authorIds = [...new Set(list.map((post) => post.author_id))]
+
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id, avatar')
+        .in('id', authorIds)
+
+      if (error || !data) return list
+
+      const avatars = new Map(
+        (data as { id: string; avatar: string }[]).map((profile) => [
+          profile.id,
+          profile.avatar,
+        ]),
+      )
+
+      return list.map((post) => ({
+        ...post,
+        author_avatar: avatars.get(post.author_id),
+      }))
+    } catch {
+      return list
     }
-
-    const { data, error } = await supabase.auth.getUser()
-
-    if (error || !data.user) {
-      throw new Error('Сессия недействительна. Войдите в аккаунт снова.')
-    }
-
-    return data.user
   }
 
   function normalizeContent(content: string): string | null {
@@ -48,35 +61,20 @@ export function usePosts() {
   }
 
   async function loadPosts(authorId?: string) {
-    if (!supabase) {
-      errorMessage.value = 'Supabase не настроен. Проверьте frontend/.env.'
-      return
-    }
-
     isLoading.value = true
     errorMessage.value = ''
 
     try {
-      let query = supabase
-        .from('posts')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(50)
+      const query = authorId
+        ? `?author_id=${encodeURIComponent(authorId)}`
+        : ''
+      const data = await apiRequest<{ posts?: Post[] }>(`/api/posts${query}`, {
+        auth: false,
+      })
 
-      if (authorId) {
-        query = query.eq('author_id', authorId)
-      }
-
-      const { data, error } = await query
-
-      if (error) {
-        errorMessage.value = getPostErrorMessage(error, 'Не удалось загрузить посты.')
-        return
-      }
-
-      posts.value = (data ?? []) as Post[]
-    } catch {
-      errorMessage.value = 'Не удалось связаться с сервером. Проверьте подключение.'
+      posts.value = await attachAvatars(data.posts ?? [])
+    } catch (error) {
+      errorMessage.value = getApiErrorMessage(error, 'Не удалось загрузить посты.')
     } finally {
       isLoading.value = false
     }
@@ -90,33 +88,22 @@ export function usePosts() {
     errorMessage.value = ''
 
     try {
-      const user = await requireServerUser()
+      // The server verifies the token, sets the author from the verified
+      // identity and rejects any client-supplied author fields.
+      const data = await apiRequest<{ post?: Post }>('/api/posts', {
+        method: 'POST',
+        body: { content: normalized },
+      })
 
-      // author_id and author_name are set by the database trigger from the
-      // verified JWT. The client deliberately does not send them.
-      const { data, error } = await supabase!
-        .from('posts')
-        .insert({ content: normalized })
-        .select('*')
-        .single()
-
-      if (error) {
-        errorMessage.value = getPostErrorMessage(error, 'Не удалось опубликовать пост.')
-        return false
-      }
-
-      if (!data || (data as Post).author_id !== user.id) {
+      if (!data.post) {
         errorMessage.value = 'Сервер вернул некорректные данные поста.'
         return false
       }
 
-      posts.value = [data as Post, ...posts.value]
+      posts.value = [{ ...data.post, author_avatar: undefined }, ...posts.value]
       return true
     } catch (error) {
-      errorMessage.value =
-        error instanceof Error
-          ? error.message
-          : 'Не удалось опубликовать пост. Попробуйте ещё раз.'
+      errorMessage.value = getApiErrorMessage(error, 'Не удалось опубликовать пост.')
       return false
     } finally {
       isSubmitting.value = false
@@ -127,64 +114,52 @@ export function usePosts() {
     const normalized = normalizeContent(content)
     if (!normalized) return false
 
+    isSubmitting.value = true
     errorMessage.value = ''
 
     try {
-      const user = await requireServerUser()
+      const data = await apiRequest<{ post?: Post }>(
+        `/api/posts/${encodeURIComponent(id)}`,
+        {
+          method: 'PATCH',
+          body: { content: normalized },
+        },
+      )
 
-      // The author filter is defense in depth; RLS rejects foreign rows too.
-      const { data, error } = await supabase!
-        .from('posts')
-        .update({ content: normalized })
-        .eq('id', id)
-        .eq('author_id', user.id)
-        .select('*')
-        .single()
-
-      if (error) {
-        errorMessage.value = getPostErrorMessage(error, 'Не удалось изменить пост.')
+      const updated = data.post
+      if (!updated) {
+        errorMessage.value = 'Сервер вернул некорректные данные поста.'
         return false
       }
 
-      posts.value = posts.value.map((post) => (post.id === id ? (data as Post) : post))
+      posts.value = posts.value.map((post) =>
+        post.id === id ? { ...updated, author_avatar: post.author_avatar } : post,
+      )
       return true
     } catch (error) {
-      errorMessage.value =
-        error instanceof Error ? error.message : 'Не удалось изменить пост. Попробуйте ещё раз.'
+      errorMessage.value = getApiErrorMessage(error, 'Не удалось изменить пост.')
       return false
+    } finally {
+      isSubmitting.value = false
     }
   }
 
   async function deletePost(id: string): Promise<boolean> {
+    isSubmitting.value = true
     errorMessage.value = ''
 
     try {
-      const user = await requireServerUser()
-
-      const { data, error } = await supabase!
-        .from('posts')
-        .delete()
-        .eq('id', id)
-        .eq('author_id', user.id)
-        .select('id')
-        .single()
-
-      if (error) {
-        errorMessage.value = getPostErrorMessage(error, 'Не удалось удалить пост.')
-        return false
-      }
-
-      if (!data) {
-        errorMessage.value = 'Пост не найден или у вас нет прав на его удаление.'
-        return false
-      }
+      await apiRequest<{ ok?: boolean }>(`/api/posts/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      })
 
       posts.value = posts.value.filter((post) => post.id !== id)
       return true
     } catch (error) {
-      errorMessage.value =
-        error instanceof Error ? error.message : 'Не удалось удалить пост. Попробуйте ещё раз.'
+      errorMessage.value = getApiErrorMessage(error, 'Не удалось удалить пост.')
       return false
+    } finally {
+      isSubmitting.value = false
     }
   }
 

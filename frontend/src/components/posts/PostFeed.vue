@@ -12,6 +12,7 @@ const props = withDefaults(
     posts: Post[]
     subtitle?: string
     currentUserId?: string
+    currentUserAvatar?: string
     loading?: boolean
     submitting?: boolean
     error?: string
@@ -25,6 +26,7 @@ const props = withDefaults(
   {
     subtitle: '',
     currentUserId: '',
+    currentUserAvatar: '',
     loading: false,
     submitting: false,
     error: '',
@@ -87,6 +89,7 @@ const countLabel = computed(() => formatPostCount(props.posts.length))
         :key="post.id"
         :post="post"
         :current-user-id="currentUserId"
+        :current-user-avatar="currentUserAvatar"
         :on-save="onSave"
         :on-delete="onDelete"
       />

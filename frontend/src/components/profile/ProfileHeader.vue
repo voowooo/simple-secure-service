@@ -7,6 +7,7 @@ defineProps<{
   userId: string
   memberSince: string
   initials: string
+  avatar?: string
   isSigningOut: boolean
 }>()
 
@@ -20,10 +21,11 @@ defineEmits<{
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div class="flex min-w-0 items-start gap-4">
         <div
-          class="flex size-14 shrink-0 items-center justify-center rounded-full bg-bg text-xl font-bold text-text-primary"
+          class="flex size-14 shrink-0 items-center justify-center rounded-full bg-bg text-text-primary"
+          :class="avatar ? 'text-3xl leading-none' : 'text-xl font-bold'"
           aria-hidden="true"
         >
-          {{ initials }}
+          {{ avatar || initials }}
         </div>
 
         <div class="min-w-0">

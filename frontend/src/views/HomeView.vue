@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, watch } from 'vue'
 import PostFeed from '../components/posts/PostFeed.vue'
 import { useAuth } from '../composables/useAuth'
+import { useAvatar } from '../composables/useAvatar'
 import { usePosts } from '../composables/usePosts'
 
 const { user } = useAuth()
+const { avatar, loadAvatar } = useAvatar()
 const {
   posts,
   isLoading,
@@ -15,6 +17,16 @@ const {
   updatePost,
   deletePost,
 } = usePosts()
+
+watch(
+  () => user.value?.id,
+  (userId) => {
+    if (userId) {
+      void loadAvatar(userId)
+    }
+  },
+  { immediate: true },
+)
 
 onMounted(() => {
   void loadPosts()
@@ -27,6 +39,7 @@ onMounted(() => {
     subtitle="Последние записи сообщества."
     :posts="posts"
     :current-user-id="user?.id"
+    :current-user-avatar="avatar"
     :loading="isLoading"
     :submitting="isSubmitting"
     :error="errorMessage"

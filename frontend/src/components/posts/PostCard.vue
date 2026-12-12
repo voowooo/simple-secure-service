@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { MAX_POST_LENGTH } from '../../composables/usePosts'
+import { isEmojiAvatar } from '../../lib/avatar'
 import { formatPostTime, wasEdited } from '../../lib/post-time'
 import type { Post } from '../../types/post'
 
 const props = defineProps<{
   post: Post
   currentUserId?: string
+  currentUserAvatar?: string
   onSave?: (id: string, content: string) => Promise<boolean>
   onDelete?: (id: string) => Promise<boolean>
 }>()
@@ -22,6 +24,18 @@ const canManage = computed(
 )
 
 const authorInitial = computed(() => props.post.author_name.charAt(0).toUpperCase() || '?')
+const avatarText = computed(() => {
+  if (
+    props.currentUserAvatar &&
+    props.currentUserId &&
+    props.post.author_id === props.currentUserId
+  ) {
+    return props.currentUserAvatar
+  }
+
+  return props.post.author_avatar || authorInitial.value
+})
+const avatarIsEmoji = computed(() => isEmojiAvatar(avatarText.value))
 const timeLabel = computed(() => formatPostTime(props.post.created_at))
 const edited = computed(() => wasEdited(props.post.created_at, props.post.updated_at))
 const canSave = computed(
@@ -75,10 +89,11 @@ async function remove() {
   <article class="rounded-2xl bg-block p-6 shadow-sm">
     <div class="flex items-start gap-3">
       <div
-        class="flex size-10 shrink-0 items-center justify-center rounded-full bg-bg text-sm font-bold text-text-primary"
+        class="flex size-10 shrink-0 items-center justify-center rounded-full bg-bg text-text-primary"
+        :class="avatarIsEmoji ? 'text-2xl leading-none' : 'text-sm font-bold'"
         aria-hidden="true"
       >
-        {{ authorInitial }}
+        {{ avatarText }}
       </div>
 
       <div class="min-w-0 flex-1">

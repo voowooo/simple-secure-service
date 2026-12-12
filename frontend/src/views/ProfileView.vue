@@ -1,15 +1,28 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AlertMessage from '../components/AlertMessage.vue'
 import SupabaseConfigNotice from '../components/SupabaseConfigNotice.vue'
 import PostFeed from '../components/posts/PostFeed.vue'
+import AvatarPicker from '../components/profile/AvatarPicker.vue'
 import ProfileHeader from '../components/profile/ProfileHeader.vue'
 import { useAuth } from '../composables/useAuth'
+import { useAvatar } from '../composables/useAvatar'
 import { usePosts } from '../composables/usePosts'
 
 const router = useRouter()
 const { user, isReady, signOut } = useAuth()
+const {
+  avatar,
+  avatars,
+  isLoading: isAvatarLoading,
+  isSaving: isAvatarSaving,
+  errorMessage: avatarError,
+  successMessage: avatarSuccess,
+  loadAvatar,
+  loadAvatars,
+  saveAvatar,
+} = useAvatar()
 const {
   posts: userPosts,
   isLoading: arePostsLoading,
@@ -35,11 +48,16 @@ const memberSince = computed(() => {
   })
 })
 
+onMounted(() => {
+  void loadAvatars()
+})
+
 watch(
   () => [isReady.value, user.value?.id] as const,
   ([ready, userId]) => {
     if (ready && userId) {
       void loadPosts(userId)
+      void loadAvatar(userId)
     }
   },
   { immediate: true },
@@ -83,8 +101,19 @@ async function handleSignOut() {
         :user-id="user.id"
         :member-since="memberSince"
         :initials="initials"
+        :avatar="avatar"
         :is-signing-out="isSigningOut"
         @sign-out="handleSignOut"
+      />
+
+      <AvatarPicker
+        :current-avatar="avatar"
+        :avatars="avatars"
+        :loading="isAvatarLoading"
+        :saving="isAvatarSaving"
+        :error="avatarError"
+        :success="avatarSuccess"
+        :on-save="saveAvatar"
       />
 
       <AlertMessage v-if="signOutError" variant="error">
@@ -96,6 +125,7 @@ async function handleSignOut() {
         subtitle="Записи, опубликованные в профиле."
         :posts="userPosts"
         :current-user-id="user.id"
+        :current-user-avatar="avatar"
         :loading="arePostsLoading"
         :submitting="isPostSubmitting"
         :error="postsError"

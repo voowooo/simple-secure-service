@@ -30,6 +30,7 @@ users are redirected to `/login?redirect=<path>` and sent back after signing in.
 2. Set `VITE_SUPABASE_URL` to your project URL.
 3. Set `VITE_SUPABASE_PUBLISHABLE_KEY` to the publishable (anon) key from
    **Project Settings → API Keys**.
+4. Set `VITE_API_URL` to the Go API origin (default `http://localhost:8080`).
 
 Only the publishable/anon key belongs in the frontend. Never put the database
 password, `service_role` key, or secret key in this app.
@@ -37,6 +38,22 @@ password, `service_role` key, or secret key in this app.
 If email confirmation is enabled in Supabase, the user receives a confirmation
 email and the session starts after they follow the link. If it is disabled,
 `signUp` returns a session immediately.
+
+## Backend API
+
+The Go server in `server/` handles posts and avatar updates. It validates the
+Supabase access token on every protected request and forwards that same token
+to PostgREST, so RLS remains the database-level authority. No `service_role`
+key or database password is needed.
+
+```bash
+cd server
+cp .env.example .env
+set -a && source .env && set +a
+go run ./cmd/server
+```
+
+See `server/README.md` for endpoints, configuration and security notes.
 
 ## Posts
 
@@ -50,6 +67,11 @@ supabase/migrations/20261211120000_create_posts.sql
 Open **Supabase Dashboard → SQL Editor**, paste the file and run it once. If you
 use the Supabase CLI, run `supabase db push` after linking the project.
 
+The frontend creates, edits and deletes posts through the Go API
+(`usePosts` → `src/lib/api.ts`). The API verifies the token, rejects any
+client-supplied `author_id`/`author_name`, and filters updates and deletes by
+the verified user id.
+
 Security model:
 
 - `SELECT` is public, so the feed is visible to guests.
@@ -57,8 +79,8 @@ Security model:
 - `author_id` is always overwritten by a database trigger from `auth.uid()`.
   A client cannot publish as another user, even by sending a fake `author_id`.
 - `UPDATE` and `DELETE` policies require `author_id = auth.uid()`.
-- The client calls `supabase.auth.getUser()` before writes to fail early on an
-  invalid token. The authoritative check is still RLS in Postgres.
+- The Go server checks the token with Supabase Auth before every write and adds
+  `author_id = auth.uid()` to its own update/delete queries.
 - `author_name` is display-only and is set server-side from the verified email
   claim. It is never used for authorization.
 
@@ -67,6 +89,30 @@ password, `service_role` key, or secret key in this app.
 
 If the API returns `PGRST205`, make sure the migration was applied and that
 new tables are exposed in **Project Settings → Data API**.
+
+## Avatars
+
+Avatars are emoji stored as a Unicode string in `public.profiles.avatar`
+(`text`), not image files. Apply the second migration before using them:
+
+```text
+supabase/migrations/20261211130000_create_profiles.sql
+```
+
+- Every user can read all avatars, so the feed can show them next to posts.
+- A user can only insert or update their own row (`id = auth.uid()`).
+- The database rejects empty strings, whitespace, control characters and values
+  longer than 16 characters / 64 bytes.
+- The Go server additionally accepts only an exact match from its whitelist in
+  `server/internal/avatars/avatars.go`. Rejected values get a generic
+  `400 {"error":"invalid_request"}` without any explanation.
+- A user without a profile row gets the default 🙂; posts by that user fall
+  back to the first letter of the display name where no avatar exists.
+
+The picker lives in `frontend/src/components/profile/AvatarPicker.vue` and the
+state is managed by `frontend/src/composables/useAvatar.ts`. It loads the
+allowed list from `GET /api/avatars` and saves through `PUT /api/me/avatar`.
+The same avatar is shown in `ProfileHeader` and on the user's posts in the feed.
 
 ### Deploying
 
@@ -97,11 +143,14 @@ Home page:
 - `PostFeed` — заголовок, форма публикации, состояния и список постов.
 - `PostComposer` — форма создания поста с ограничением 2000 символов.
 - `PostCard` — пост, относительное время, редактирование и удаление своих записей.
-- `usePosts` — загрузка и CRUD-операции через Supabase.
+- `usePosts` — загрузка и CRUD-операции через Go API.
+- `lib/api.ts` — HTTP-клиент, токен Supabase и перевод ошибок API.
 
 Profile page:
 
-- `ProfileHeader` — информация о пользователе и выход из аккаунта.
+- `ProfileHeader` — информация о пользователе, аватар и выход из аккаунта.
+- `AvatarPicker` — выбор эмодзи из списка, который отдаёт сервер.
+- `useAvatar` — загрузка аватара и сохранение через Go API; сервер проверяет whitelist.
 - `PostFeed` — форма публикации и посты пользователя под карточкой профиля.
 
 ## Posts security
