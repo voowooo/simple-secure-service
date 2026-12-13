@@ -37,12 +37,13 @@ type User struct {
 }
 
 type Post struct {
-	ID         string `json:"id"`
-	AuthorID   string `json:"author_id"`
-	AuthorName string `json:"author_name"`
-	Content    string `json:"content"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
+	ID             string `json:"id"`
+	AuthorID       string `json:"author_id"`
+	AuthorName     string `json:"author_name"`
+	AuthorVerified bool   `json:"author_verified"`
+	Content        string `json:"content"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 type Profile struct {
@@ -50,8 +51,22 @@ type Profile struct {
 	Avatar          string `json:"avatar"`
 	Bio             string `json:"bio"`
 	SpotifyTrackURL string `json:"spotify_track_url"`
+	Verified        bool   `json:"verified"`
 	CreatedAt       string `json:"created_at"`
 }
+
+// VerificationRequest is a user's application for a verification badge.
+type VerificationRequest struct {
+	ID        string `json:"id"`
+	UserID    string `json:"user_id"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+	DecidedAt string `json:"decided_at"`
+	DecidedBy string `json:"decided_by"`
+}
+
+const verificationRequestFields = "id,user_id,status,created_at,updated_at,decided_at,decided_by"
 
 // Client talks to Supabase Auth and PostgREST.
 //
@@ -121,6 +136,221 @@ func (c *Client) GetProfile(ctx context.Context, userID string) (Profile, error)
 	}
 
 	return profiles[0], nil
+}
+
+// IsAdmin asks PostgREST to evaluate public.is_admin() with the caller's
+// token. The role is never supplied by the client and the function only
+// reveals the caller's own role.
+func (c *Client) IsAdmin(ctx context.Context, token string) (bool, error) {
+	resp, err := c.request(ctx, http.MethodPost, "/rest/v1/rpc/is_admin", token, struct{}{}, "")
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+
+	var isAdmin bool
+	if err := decodeLimited(resp.Body, &isAdmin); err != nil {
+		return false, fmt.Errorf("supabase: decode admin flag: %w", err)
+	}
+
+	return isAdmin, nil
+}
+
+// IsVerified reports whether the user has a public verification badge.
+func (c *Client) IsVerified(ctx context.Context, userID string) (bool, error) {
+	query := url.Values{}
+	query.Set("select", "user_id")
+	query.Set("user_id", "eq."+userID)
+	query.Set("limit", "1")
+
+	resp, err := c.request(ctx, http.MethodGet, "/rest/v1/verified_users?"+query.Encode(), "", nil, "")
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+
+	var rows []struct {
+		UserID string `json:"user_id"`
+	}
+	if err := decodeLimited(resp.Body, &rows); err != nil {
+		return false, fmt.Errorf("supabase: decode verified user: %w", err)
+	}
+
+	return len(rows) > 0, nil
+}
+
+// VerifiedUserIDs returns the verified subset of the supplied author ids so
+// the feed can be annotated with one extra query instead of one per post.
+func (c *Client) VerifiedUserIDs(ctx context.Context, userIDs []string) (map[string]bool, error) {
+	verified := make(map[string]bool)
+	if len(userIDs) == 0 {
+		return verified, nil
+	}
+
+	query := url.Values{}
+	query.Set("select", "user_id")
+	query.Set("user_id", "in.("+strings.Join(userIDs, ",")+")")
+	query.Set("limit", "1000")
+
+	resp, err := c.request(ctx, http.MethodGet, "/rest/v1/verified_users?"+query.Encode(), "", nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var rows []struct {
+		UserID string `json:"user_id"`
+	}
+	if err := decodeLimited(resp.Body, &rows); err != nil {
+		return nil, fmt.Errorf("supabase: decode verified users: %w", err)
+	}
+	for _, row := range rows {
+		verified[row.UserID] = true
+	}
+
+	return verified, nil
+}
+
+// GetMyVerificationRequest returns the caller's latest request, if any.
+func (c *Client) GetMyVerificationRequest(ctx context.Context, token, userID string) (VerificationRequest, error) {
+	query := url.Values{}
+	query.Set("select", verificationRequestFields)
+	query.Set("user_id", "eq."+userID)
+	query.Set("order", "created_at.desc")
+	query.Set("limit", "1")
+
+	resp, err := c.request(ctx, http.MethodGet, "/rest/v1/verification_requests?"+query.Encode(), token, nil, "")
+	if err != nil {
+		return VerificationRequest{}, err
+	}
+	defer resp.Body.Close()
+
+	var rows []VerificationRequest
+	if err := decodeLimited(resp.Body, &rows); err != nil {
+		return VerificationRequest{}, fmt.Errorf("supabase: decode verification request: %w", err)
+	}
+	if len(rows) == 0 {
+		return VerificationRequest{}, ErrNotFound
+	}
+
+	return rows[0], nil
+}
+
+// CreateVerificationRequest submits a pending request for the caller. user_id
+// and status are still forced by the database trigger.
+func (c *Client) CreateVerificationRequest(ctx context.Context, token string) (VerificationRequest, error) {
+	query := url.Values{}
+	query.Set("select", verificationRequestFields)
+
+	payload := map[string]string{"status": "pending"}
+
+	resp, err := c.request(
+		ctx,
+		http.MethodPost,
+		"/rest/v1/verification_requests?"+query.Encode(),
+		token,
+		payload,
+		"return=representation",
+	)
+	if err != nil {
+		return VerificationRequest{}, err
+	}
+	defer resp.Body.Close()
+
+	var rows []VerificationRequest
+	if err := decodeLimited(resp.Body, &rows); err != nil {
+		return VerificationRequest{}, fmt.Errorf("supabase: decode created verification request: %w", err)
+	}
+	if len(rows) != 1 {
+		return VerificationRequest{}, fmt.Errorf("supabase: unexpected verification request insert response: %d rows", len(rows))
+	}
+
+	return rows[0], nil
+}
+
+// CancelVerificationRequest withdraws the caller's pending request.
+func (c *Client) CancelVerificationRequest(ctx context.Context, token, userID string) error {
+	query := url.Values{}
+	query.Set("user_id", "eq."+userID)
+	query.Set("status", "eq.pending")
+	query.Set("select", "id")
+
+	resp, err := c.request(
+		ctx,
+		http.MethodDelete,
+		"/rest/v1/verification_requests?"+query.Encode(),
+		token,
+		nil,
+		"return=representation",
+	)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	var rows []struct {
+		ID string `json:"id"`
+	}
+	if err := decodeLimited(resp.Body, &rows); err != nil {
+		return fmt.Errorf("supabase: decode cancelled verification request: %w", err)
+	}
+	if len(rows) == 0 {
+		return ErrNotFound
+	}
+
+	return nil
+}
+
+// ListPendingVerificationRequests is used by the administrator queue. RLS
+// limits the rows, and the API additionally checks the administrator role.
+func (c *Client) ListPendingVerificationRequests(ctx context.Context, token string) ([]VerificationRequest, error) {
+	query := url.Values{}
+	query.Set("select", verificationRequestFields)
+	query.Set("status", "eq.pending")
+	query.Set("order", "created_at.asc")
+	query.Set("limit", "100")
+
+	resp, err := c.request(ctx, http.MethodGet, "/rest/v1/verification_requests?"+query.Encode(), token, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var requests []VerificationRequest
+	if err := decodeLimited(resp.Body, &requests); err != nil {
+		return nil, fmt.Errorf("supabase: decode verification requests: %w", err)
+	}
+
+	return requests, nil
+}
+
+// DecideVerificationRequest calls the security-definer RPC. The function
+// repeats the administrator check, so a compromised API check is not enough.
+func (c *Client) DecideVerificationRequest(ctx context.Context, token, requestID string, approve bool) (VerificationRequest, error) {
+	payload := map[string]any{
+		"request_id": requestID,
+		"approve":    approve,
+	}
+
+	resp, err := c.request(
+		ctx,
+		http.MethodPost,
+		"/rest/v1/rpc/decide_verification_request",
+		token,
+		payload,
+		"",
+	)
+	if err != nil {
+		return VerificationRequest{}, err
+	}
+	defer resp.Body.Close()
+
+	var request VerificationRequest
+	if err := decodeLimited(resp.Body, &request); err != nil {
+		return VerificationRequest{}, fmt.Errorf("supabase: decode decided verification request: %w", err)
+	}
+
+	return request, nil
 }
 
 func (c *Client) ListPosts(ctx context.Context, authorID string) ([]Post, error) {

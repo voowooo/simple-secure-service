@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
+import VerifiedBadge from '../VerifiedBadge.vue'
 import { MAX_POST_LENGTH } from '../../composables/usePosts'
 import { isEmojiAvatar } from '../../lib/avatar'
 import { formatPostTime, wasEdited } from '../../lib/post-time'
@@ -113,6 +114,7 @@ async function remove() {
           >
             {{ post.author_name }}
           </RouterLink>
+          <VerifiedBadge v-if="post.author_verified" />
           <span class="text-xs text-secondary">
             {{ timeLabel }}
             <template v-if="edited"> · изменён</template>

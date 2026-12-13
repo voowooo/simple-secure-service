@@ -5,7 +5,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import AppLogo from '../AppLogo.vue'
 import { useAuth } from '../../composables/useAuth'
 
-const { user } = useAuth()
+const { user, isAdmin } = useAuth()
 
 const menuItems = computed<{ label: string; to: RouteLocationRaw }[]>(() => {
   const items: { label: string; to: RouteLocationRaw }[] = [
@@ -14,6 +14,9 @@ const menuItems = computed<{ label: string; to: RouteLocationRaw }[]>(() => {
 
   if (user.value) {
     items.push({ label: 'Профиль', to: { name: 'profile' } })
+    if (isAdmin.value) {
+      items.push({ label: 'Заявки', to: { name: 'admin-verification' } })
+    }
   } else {
     items.push({ label: 'Вход', to: { name: 'login' } })
     items.push({ label: 'Регистрация', to: { name: 'signup' } })

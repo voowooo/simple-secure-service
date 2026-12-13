@@ -17,12 +17,16 @@ Registration uses `supabase.auth.signUp` and login uses
 | `/login`   | `login`    | guests only                     |
 | `/signup`  | `signup`   | guests only                     |
 | `/profile` | `profile`  | authenticated users only        |
+| `/users/:id` | `user-profile` | everyone                 |
+| `/admin/verification` | `admin-verification` | administrators only |
 | `/account` | —          | redirects to `/profile`         |
 | `*`        | `not-found`| everyone (404)                  |
 
 The router uses `createWebHistory`, named routes, lazy-loaded views, route
-metadata (`requiresAuth`, `guestOnly`), and a `beforeEach` guard. Unauthenticated
-users are redirected to `/login?redirect=<path>` and sent back after signing in.
+metadata (`requiresAuth`, `requiresAdmin`, `guestOnly`), and a `beforeEach`
+guard. Unauthenticated users are redirected to `/login?redirect=<path>` and
+sent back after signing in. The admin route asks `GET /api/me` for
+`is_admin`; the API still checks the role on every admin request.
 
 ### Environment
 
@@ -140,7 +144,34 @@ profile. The public page shows the display name from the user's posts and never
 exposes the email. A saved Spotify track is rendered as an embedded player
 (`https://open.spotify.com/embed/track/...`) rather than an external link.
 
-### Deploying
+## Verification badges
+
+The fourth migration adds verification requests and badges:
+
+```text
+supabase/migrations/20261213120000_add_verification.sql
+```
+
+- The own profile page shows the badge status, lets the user submit one request
+  and withdraw it while it is pending.
+- `/admin/verification` lists pending requests for administrators. Only an
+  administrator can approve or reject a request, including their own.
+- The request body is empty. `user_id` and `status` come from the verified token
+  and the database trigger, never from the client.
+- The badge is shown next to the display name in `ProfileHeader` and next to the
+  author in every `PostCard`.
+- The frontend role flag is only a UI hint. The Go API checks the administrator
+  role on every `/api/admin/*` request, and the database function checks it
+  again.
+
+Administrators are added manually in Supabase SQL Editor; see
+`supabase/README.md`.
+
+`frontend/src/components/profile/VerificationRequestCard.vue` renders the own
+request, `AdminVerificationView.vue` renders the admin queue, and
+`useVerification.ts` / `useAdminVerification.ts` call the API.
+
+## Deploying
 
 Because the app uses HTML5 history routing, the static host must serve
 `index.html` for unknown paths (SPA fallback).
@@ -177,10 +208,15 @@ Profile page:
 - `ProfileHeader` — публичная карточка пользователя: аватар, описание, трек.
 - `ProfileDetailsForm` — редактирование описания и ссылки на трек.
 - `AvatarPicker` — выбор эмодзи из списка, который отдаёт сервер.
+- `VerificationRequestCard` — заявка на галочку и её статус.
+- `VerifiedBadge` — синяя галочка рядом с именем.
 - `useProfile` — загрузка публичного профиля и сохранение своих данных.
+- `useVerification` — подача, отзыв и загрузка своей заявки.
+- `useAdminVerification` — очередь заявок и решения администратора.
 - `useAvatar` — загрузка аватара и сохранение через Go API; сервер проверяет whitelist.
 - `PostFeed` — форма публикации и посты пользователя под карточкой профиля.
 - `UserProfileView` — публичная страница `/users/:id` без кнопок редактирования.
+- `AdminVerificationView` — страница `/admin/verification` для администраторов.
 
 ## Posts security
 

@@ -16,12 +16,13 @@ import (
 )
 
 const (
-	testUserID     = "11111111-1111-4111-8111-111111111111"
-	testEmail      = "alice@example.com"
-	testToken      = "valid-user-token"
-	testAPIKey     = "publishable-key"
-	testPostID     = "22222222-2222-4222-8222-222222222222"
-	testSpotifyURL = "https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F?si=849329e6551f4c54"
+	testUserID         = "11111111-1111-4111-8111-111111111111"
+	testEmail          = "alice@example.com"
+	testToken          = "valid-user-token"
+	testAPIKey         = "publishable-key"
+	testPostID         = "22222222-2222-4222-8222-222222222222"
+	testVerificationID = "44444444-4444-4444-8444-444444444444"
+	testSpotifyURL     = "https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F?si=849329e6551f4c54"
 )
 
 type upstreamRequest struct {
@@ -42,6 +43,10 @@ type fakeUpstream struct {
 	email  string
 	token  string
 	posts  []supabase.Post
+
+	isAdmin              bool
+	verified             map[string]bool
+	verificationRequests []supabase.VerificationRequest
 }
 
 func (f *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +61,15 @@ func (f *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		APIKey:        r.Header.Get("apikey"),
 		Body:          string(body),
 	})
+	f.mu.Unlock()
+
+	f.mu.Lock()
+	isAdmin := f.isAdmin
+	verified := make(map[string]bool, len(f.verified))
+	for id, value := range f.verified {
+		verified[id] = value
+	}
+	requests := append([]supabase.VerificationRequest(nil), f.verificationRequests...)
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -142,6 +156,97 @@ func (f *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"created_at":        "2026-12-01T10:00:00Z",
 		}})
 
+	case r.URL.Path == "/rest/v1/rpc/is_admin":
+		_ = json.NewEncoder(w).Encode(isAdmin)
+
+	case r.URL.Path == "/rest/v1/verified_users" && r.Method == http.MethodGet:
+		filter := r.URL.Query().Get("user_id")
+		ids := make([]string, 0, len(verified))
+		switch {
+		case strings.HasPrefix(filter, "eq."):
+			id := strings.TrimPrefix(filter, "eq.")
+			if verified[id] {
+				ids = append(ids, id)
+			}
+		case strings.HasPrefix(filter, "in.(") && strings.HasSuffix(filter, ")"):
+			for _, id := range strings.Split(strings.TrimSuffix(strings.TrimPrefix(filter, "in.("), ")"), ",") {
+				if verified[id] {
+					ids = append(ids, id)
+				}
+			}
+		default:
+			for id, value := range verified {
+				if value {
+					ids = append(ids, id)
+				}
+			}
+		}
+
+		rows := make([]map[string]string, 0, len(ids))
+		for _, id := range ids {
+			rows = append(rows, map[string]string{"user_id": id})
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+
+	case r.URL.Path == "/rest/v1/verification_requests" && r.Method == http.MethodGet:
+		statusFilter := strings.TrimPrefix(r.URL.Query().Get("status"), "eq.")
+		userFilter := strings.TrimPrefix(r.URL.Query().Get("user_id"), "eq.")
+		out := make([]supabase.VerificationRequest, 0, len(requests))
+		for _, request := range requests {
+			if statusFilter != "" && request.Status != statusFilter {
+				continue
+			}
+			if userFilter != "" && request.UserID != userFilter {
+				continue
+			}
+			out = append(out, request)
+		}
+		_ = json.NewEncoder(w).Encode(out)
+
+	case r.URL.Path == "/rest/v1/verification_requests" && r.Method == http.MethodPost:
+		var payload map[string]string
+		_ = json.Unmarshal(body, &payload)
+		status := payload["status"]
+		if status == "" {
+			status = "pending"
+		}
+		request := supabase.VerificationRequest{
+			ID:        testVerificationID,
+			UserID:    f.userID,
+			Status:    status,
+			CreatedAt: "2026-12-13T10:00:00Z",
+			UpdatedAt: "2026-12-13T10:00:00Z",
+		}
+		f.mu.Lock()
+		f.verificationRequests = append(f.verificationRequests, request)
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode([]supabase.VerificationRequest{request})
+
+	case r.URL.Path == "/rest/v1/verification_requests" && r.Method == http.MethodDelete:
+		_ = json.NewEncoder(w).Encode([]map[string]string{{"id": testVerificationID}})
+
+	case r.URL.Path == "/rest/v1/rpc/decide_verification_request":
+		var payload struct {
+			RequestID string `json:"request_id"`
+			Approve   bool   `json:"approve"`
+		}
+		_ = json.Unmarshal(body, &payload)
+
+		status := "rejected"
+		if payload.Approve {
+			status = "approved"
+		}
+		_ = json.NewEncoder(w).Encode(supabase.VerificationRequest{
+			ID:        payload.RequestID,
+			UserID:    f.userID,
+			Status:    status,
+			CreatedAt: "2026-12-13T10:00:00Z",
+			UpdatedAt: "2026-12-13T11:00:00Z",
+			DecidedAt: "2026-12-13T11:00:00Z",
+			DecidedBy: f.userID,
+		})
+
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"message":"not found"}`))
@@ -166,14 +271,43 @@ func (f *fakeUpstream) count(method, path string) int {
 	return total
 }
 
+func (f *fakeUpstream) lastCall(method, path string) (upstreamRequest, bool) {
+	calls := f.snapshot()
+	for i := len(calls) - 1; i >= 0; i-- {
+		if calls[i].Method == method && calls[i].Path == path {
+			return calls[i], true
+		}
+	}
+	return upstreamRequest{}, false
+}
+
+func (f *fakeUpstream) setAdmin(value bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.isAdmin = value
+}
+
+func (f *fakeUpstream) setVerified(userID string, value bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.verified[userID] = value
+}
+
+func (f *fakeUpstream) setVerificationRequests(requests []supabase.VerificationRequest) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.verificationRequests = requests
+}
+
 func newTestServer(t *testing.T) (*httptest.Server, *fakeUpstream) {
 	t.Helper()
 
 	fake := &fakeUpstream{
-		t:      t,
-		userID: testUserID,
-		email:  testEmail,
-		token:  testToken,
+		t:        t,
+		userID:   testUserID,
+		email:    testEmail,
+		token:    testToken,
+		verified: map[string]bool{},
 		posts: []supabase.Post{{
 			ID:         testPostID,
 			AuthorID:   testUserID,
@@ -284,6 +418,12 @@ func TestProtectedRoutesRejectMissingToken(t *testing.T) {
 		{http.MethodDelete, "/api/posts/" + testPostID},
 		{http.MethodPut, "/api/me/avatar"},
 		{http.MethodPut, "/api/me/profile"},
+		{http.MethodGet, "/api/me/verification"},
+		{http.MethodPost, "/api/me/verification"},
+		{http.MethodDelete, "/api/me/verification"},
+		{http.MethodGet, "/api/admin/verification-requests"},
+		{http.MethodPost, "/api/admin/verification-requests/" + testVerificationID + "/approve"},
+		{http.MethodPost, "/api/admin/verification-requests/" + testVerificationID + "/reject"},
 	}
 
 	for _, route := range routes {
@@ -319,7 +459,7 @@ func TestInvalidTokenIsRejected(t *testing.T) {
 }
 
 func TestMeReturnsVerifiedIdentity(t *testing.T) {
-	server, _ := newTestServer(t)
+	server, fake := newTestServer(t)
 
 	resp := doRequest(t, server, http.MethodGet, "/api/me", testToken, nil)
 	if resp.StatusCode != http.StatusOK {
@@ -328,6 +468,244 @@ func TestMeReturnsVerifiedIdentity(t *testing.T) {
 	payload := decodeMap(t, resp)
 	if payload["id"] != testUserID || payload["email"] != testEmail {
 		t.Fatalf("payload = %#v", payload)
+	}
+	if payload["is_admin"] != false || payload["verified"] != false {
+		t.Fatalf("default flags = %#v", payload)
+	}
+
+	fake.setAdmin(true)
+	fake.setVerified(testUserID, true)
+
+	resp = doRequest(t, server, http.MethodGet, "/api/me", testToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	payload = decodeMap(t, resp)
+	if payload["is_admin"] != true || payload["verified"] != true {
+		t.Fatalf("flags = %#v", payload)
+	}
+}
+
+func TestVerificationRequestUsesVerifiedIdentity(t *testing.T) {
+	server, fake := newTestServer(t)
+
+	// A client must not be able to choose whose request is created.
+	resp := doRequest(t, server, http.MethodPost, "/api/me/verification", testToken, map[string]string{
+		"user_id": "99999999-9999-4999-8999-999999999999",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("forged user_id status = %d, want 400", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["error"] != "invalid_request" {
+		t.Fatalf("forged payload = %#v", payload)
+	}
+	if got := fake.count(http.MethodPost, "/rest/v1/verification_requests"); got != 0 {
+		t.Fatalf("forged request reached the database %d times", got)
+	}
+
+	resp = doRequest(t, server, http.MethodPost, "/api/me/verification", testToken, struct{}{})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201", resp.StatusCode)
+	}
+	payload := decodeMap(t, resp)
+	request, ok := payload["request"].(map[string]any)
+	if !ok {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if request["user_id"] != testUserID || request["status"] != "pending" {
+		t.Fatalf("request = %#v", request)
+	}
+
+	insert, ok := fake.lastCall(http.MethodPost, "/rest/v1/verification_requests")
+	if !ok {
+		t.Fatalf("request insert was not forwarded: %#v", fake.snapshot())
+	}
+	if insert.Authorization != "Bearer "+testToken {
+		t.Fatalf("insert used %q, want the user token", insert.Authorization)
+	}
+	if strings.Contains(insert.Body, "user_id") || strings.Contains(insert.Body, `"status":"approved"`) {
+		t.Fatalf("client-supplied identity or decision leaked to database: %s", insert.Body)
+	}
+
+	resp = doRequest(t, server, http.MethodGet, "/api/me/verification", testToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("read status = %d, want 200", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["request"] == nil {
+		t.Fatalf("own request was not returned: %#v", payload)
+	}
+
+	resp = doRequest(t, server, http.MethodDelete, "/api/me/verification", testToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cancel status = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestVerifiedUserCannotSubmitVerificationRequest(t *testing.T) {
+	server, fake := newTestServer(t)
+	fake.setVerified(testUserID, true)
+
+	resp := doRequest(t, server, http.MethodPost, "/api/me/verification", testToken, struct{}{})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["error"] != "already_verified" {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if got := fake.count(http.MethodPost, "/rest/v1/verification_requests"); got != 0 {
+		t.Fatalf("verified user reached the insert %d times", got)
+	}
+}
+
+func TestAdminRoutesRejectNonAdmin(t *testing.T) {
+	server, fake := newTestServer(t)
+
+	resp := doRequest(t, server, http.MethodGet, "/api/admin/verification-requests", testToken, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("list status = %d, want 403", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["error"] != "forbidden" {
+		t.Fatalf("list payload = %#v", payload)
+	}
+
+	for _, action := range []string{"approve", "reject"} {
+		resp := doRequest(
+			t,
+			server,
+			http.MethodPost,
+			"/api/admin/verification-requests/"+testVerificationID+"/"+action,
+			testToken,
+			struct{}{},
+		)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s status = %d, want 403", action, resp.StatusCode)
+		}
+	}
+
+	if got := fake.count(http.MethodGet, "/rest/v1/verification_requests"); got != 0 {
+		t.Fatalf("non-admin reached the request list %d times", got)
+	}
+	if got := fake.count(http.MethodPost, "/rest/v1/rpc/decide_verification_request"); got != 0 {
+		t.Fatalf("non-admin reached the decision function %d times", got)
+	}
+}
+
+func TestAdminVerificationQueueAndDecision(t *testing.T) {
+	server, fake := newTestServer(t)
+	fake.setAdmin(true)
+	fake.setVerificationRequests([]supabase.VerificationRequest{{
+		ID:        testVerificationID,
+		UserID:    "99999999-9999-4999-8999-999999999999",
+		Status:    "pending",
+		CreatedAt: "2026-12-13T10:00:00Z",
+		UpdatedAt: "2026-12-13T10:00:00Z",
+	}})
+
+	resp := doRequest(t, server, http.MethodGet, "/api/admin/verification-requests", testToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list status = %d, want 200", resp.StatusCode)
+	}
+	payload := decodeMap(t, resp)
+	list, ok := payload["requests"].([]any)
+	if !ok || len(list) != 1 {
+		t.Fatalf("list payload = %#v", payload)
+	}
+
+	listCall, ok := fake.lastCall(http.MethodGet, "/rest/v1/verification_requests")
+	if !ok {
+		t.Fatalf("admin list was not forwarded: %#v", fake.snapshot())
+	}
+	if listCall.Authorization != "Bearer "+testToken {
+		t.Fatalf("admin list used %q, want the user token", listCall.Authorization)
+	}
+	if !strings.Contains(listCall.Query, "status=eq.pending") {
+		t.Fatalf("admin list query = %s", listCall.Query)
+	}
+
+	for _, decision := range []struct {
+		action string
+		status string
+		body   string
+	}{
+		{"approve", "approved", `"approve":true`},
+		{"reject", "rejected", `"approve":false`},
+	} {
+		resp := doRequest(
+			t,
+			server,
+			http.MethodPost,
+			"/api/admin/verification-requests/"+testVerificationID+"/"+decision.action,
+			testToken,
+			struct{}{},
+		)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", decision.action, resp.StatusCode)
+		}
+		payload := decodeMap(t, resp)
+		request, ok := payload["request"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s payload = %#v", decision.action, payload)
+		}
+		if request["status"] != decision.status || request["decided_by"] != testUserID {
+			t.Fatalf("%s request = %#v", decision.action, request)
+		}
+
+		call, ok := fake.lastCall(http.MethodPost, "/rest/v1/rpc/decide_verification_request")
+		if !ok {
+			t.Fatalf("%s decision was not forwarded: %#v", decision.action, fake.snapshot())
+		}
+		if call.Authorization != "Bearer "+testToken {
+			t.Fatalf("%s used %q, want the user token", decision.action, call.Authorization)
+		}
+		if !strings.Contains(call.Body, `"request_id":"`+testVerificationID+`"`) ||
+			!strings.Contains(call.Body, decision.body) {
+			t.Fatalf("%s body = %s", decision.action, call.Body)
+		}
+	}
+
+	before := fake.count(http.MethodPost, "/rest/v1/rpc/decide_verification_request")
+	resp = doRequest(
+		t,
+		server,
+		http.MethodPost,
+		"/api/admin/verification-requests/not-a-uuid/approve",
+		testToken,
+		struct{}{},
+	)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("malformed id status = %d, want 404", resp.StatusCode)
+	}
+	if got := fake.count(http.MethodPost, "/rest/v1/rpc/decide_verification_request"); got != before {
+		t.Fatalf("malformed id reached the decision function")
+	}
+}
+
+func TestPostsAndProfileExposeVerifiedBadge(t *testing.T) {
+	server, fake := newTestServer(t)
+	fake.setVerified(testUserID, true)
+
+	resp := doRequest(t, server, http.MethodGet, "/api/posts", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("posts status = %d, want 200", resp.StatusCode)
+	}
+	payload := decodeMap(t, resp)
+	posts, ok := payload["posts"].([]any)
+	if !ok || len(posts) != 1 {
+		t.Fatalf("posts payload = %#v", payload)
+	}
+	post, ok := posts[0].(map[string]any)
+	if !ok || post["author_verified"] != true {
+		t.Fatalf("post = %#v", posts[0])
+	}
+
+	resp = doRequest(t, server, http.MethodGet, "/api/profiles/"+testUserID, "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("profile status = %d, want 200", resp.StatusCode)
+	}
+	payload = decodeMap(t, resp)
+	profile, ok := payload["profile"].(map[string]any)
+	if !ok || profile["verified"] != true {
+		t.Fatalf("profile = %#v", payload)
 	}
 }
 
@@ -357,7 +735,10 @@ func TestCreatePostUsesVerifiedIdentity(t *testing.T) {
 	if len(calls) < 2 {
 		t.Fatalf("expected auth and insert calls, got %#v", calls)
 	}
-	insert := calls[len(calls)-1]
+	insert, ok := fake.lastCall(http.MethodPost, "/rest/v1/posts")
+	if !ok {
+		t.Fatalf("post insert was not forwarded: %#v", calls)
+	}
 	if insert.Path != "/rest/v1/posts" || insert.Method != http.MethodPost {
 		t.Fatalf("unexpected last call %#v", insert)
 	}
@@ -400,8 +781,10 @@ func TestOwnershipFiltersOnUpdateAndDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("patch status = %d, want 200", resp.StatusCode)
 	}
-	calls := fake.snapshot()
-	update := calls[len(calls)-1]
+	update, ok := fake.lastCall(http.MethodPatch, "/rest/v1/posts")
+	if !ok {
+		t.Fatalf("post update was not forwarded: %#v", fake.snapshot())
+	}
 	if update.Method != http.MethodPatch || update.Path != "/rest/v1/posts" {
 		t.Fatalf("unexpected update call %#v", update)
 	}
@@ -416,8 +799,10 @@ func TestOwnershipFiltersOnUpdateAndDelete(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete status = %d, want 200", resp.StatusCode)
 	}
-	calls = fake.snapshot()
-	del := calls[len(calls)-1]
+	del, ok := fake.lastCall(http.MethodDelete, "/rest/v1/posts")
+	if !ok {
+		t.Fatalf("post delete was not forwarded: %#v", fake.snapshot())
+	}
 	if del.Method != http.MethodDelete || del.Path != "/rest/v1/posts" {
 		t.Fatalf("unexpected delete call %#v", del)
 	}
@@ -710,8 +1095,10 @@ func TestPublicPostList(t *testing.T) {
 		t.Fatalf("payload = %#v", payload)
 	}
 
-	calls := fake.snapshot()
-	list := calls[len(calls)-1]
+	list, ok := fake.lastCall(http.MethodGet, "/rest/v1/posts")
+	if !ok {
+		t.Fatalf("post list was not forwarded: %#v", fake.snapshot())
+	}
 	if list.Authorization != "Bearer "+testAPIKey {
 		t.Fatalf("public read used %q, want the publishable key", list.Authorization)
 	}
@@ -723,8 +1110,10 @@ func TestPublicPostList(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("filtered status = %d, want 200", resp.StatusCode)
 	}
-	calls = fake.snapshot()
-	list = calls[len(calls)-1]
+	list, ok = fake.lastCall(http.MethodGet, "/rest/v1/posts")
+	if !ok {
+		t.Fatalf("filtered post list was not forwarded: %#v", fake.snapshot())
+	}
 	if !strings.Contains(list.Query, "author_id=eq."+testUserID) {
 		t.Fatalf("filtered query = %s", list.Query)
 	}

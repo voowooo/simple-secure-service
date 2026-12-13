@@ -36,9 +36,23 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusOK, map[string]string{
-		"id":    user.ID,
-		"email": user.Email,
+	// Both flags are fail-closed: an upstream problem hides the badge and the
+	// admin tools rather than granting them.
+	isAdmin, err := s.db.IsAdmin(r.Context(), user.Token)
+	if err != nil {
+		s.logger.Warn("admin_flag_unavailable", "user_id", user.ID, "err", err)
+	}
+
+	verified, err := s.db.IsVerified(r.Context(), user.ID)
+	if err != nil {
+		s.logger.Warn("verified_flag_unavailable", "user_id", user.ID, "err", err)
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{
+		"id":       user.ID,
+		"email":    user.Email,
+		"is_admin": isAdmin,
+		"verified": verified,
 	})
 }
 
@@ -49,13 +63,18 @@ func (s *Server) handleGetProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	verified, err := s.db.IsVerified(r.Context(), id)
+	if err != nil {
+		s.logger.Warn("verified_flag_unavailable", "user_id", id, "err", err)
+	}
+
 	saved, err := s.db.GetProfile(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, supabase.ErrNotFound) {
 			// A user may exist without a profile row. Return the public
 			// defaults instead of exposing whether a row exists.
 			respondJSON(w, http.StatusOK, map[string]any{
-				"profile": supabase.Profile{ID: id, Avatar: avatars.Default},
+				"profile": supabase.Profile{ID: id, Avatar: avatars.Default, Verified: verified},
 			})
 			return
 		}
@@ -64,6 +83,7 @@ func (s *Server) handleGetProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	saved.Verified = verified
 	respondJSON(w, http.StatusOK, map[string]any{"profile": saved})
 }
 
@@ -120,6 +140,25 @@ func (s *Server) handleListPosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// One extra query annotates the whole feed with verification badges.
+	authorIDs := make([]string, 0, len(posts))
+	seen := make(map[string]bool, len(posts))
+	for _, post := range posts {
+		if !seen[post.AuthorID] {
+			seen[post.AuthorID] = true
+			authorIDs = append(authorIDs, post.AuthorID)
+		}
+	}
+	verified, err := s.db.VerifiedUserIDs(r.Context(), authorIDs)
+	if err != nil {
+		// A badge lookup failure must not take the feed down or invent badges.
+		s.logger.Warn("verified_users_unavailable", "err", err)
+	} else {
+		for i := range posts {
+			posts[i].AuthorVerified = verified[posts[i].AuthorID]
+		}
+	}
+
 	respondJSON(w, http.StatusOK, map[string]any{"posts": posts})
 }
 
@@ -154,6 +193,11 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 	if post.AuthorID != user.ID {
 		s.upstreamError(w, r, errors.New("created post author does not match the verified user"))
 		return
+	}
+	if verified, err := s.db.IsVerified(r.Context(), post.AuthorID); err == nil {
+		post.AuthorVerified = verified
+	} else {
+		s.logger.Warn("verified_flag_unavailable", "user_id", post.AuthorID, "err", err)
 	}
 
 	respondJSON(w, http.StatusCreated, map[string]any{"post": post})
@@ -195,6 +239,11 @@ func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
 	if post.AuthorID != user.ID {
 		s.upstreamError(w, r, errors.New("updated post author does not match the verified user"))
 		return
+	}
+	if verified, err := s.db.IsVerified(r.Context(), post.AuthorID); err == nil {
+		post.AuthorVerified = verified
+	} else {
+		s.logger.Warn("verified_flag_unavailable", "user_id", post.AuthorID, "err", err)
 	}
 
 	respondJSON(w, http.StatusOK, map[string]any{"post": post})
@@ -255,6 +304,146 @@ func (s *Server) handleSetAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, map[string]string{"avatar": request.Avatar})
+}
+
+func (s *Server) handleMyVerification(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	request, err := s.db.GetMyVerificationRequest(r.Context(), user.Token, user.ID)
+	if err != nil {
+		if errors.Is(err, supabase.ErrNotFound) {
+			respondJSON(w, http.StatusOK, map[string]any{"request": nil})
+			return
+		}
+
+		s.writeDBError(w, r, err)
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{"request": request})
+}
+
+func (s *Server) handleCreateVerification(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	// The body must be empty. Identity is taken only from the verified token;
+	// unknown fields such as user_id or status are rejected.
+	var request struct{}
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+
+	verified, err := s.db.IsVerified(r.Context(), user.ID)
+	if err != nil {
+		s.upstreamError(w, r, err)
+		return
+	}
+	if verified {
+		respondError(w, http.StatusConflict, "already_verified")
+		return
+	}
+
+	saved, err := s.db.CreateVerificationRequest(r.Context(), user.Token)
+	if err != nil {
+		var apiErr *supabase.APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict {
+			respondError(w, http.StatusConflict, "request_exists")
+			return
+		}
+
+		s.writeDBError(w, r, err)
+		return
+	}
+	if saved.UserID != user.ID {
+		s.upstreamError(w, r, errors.New("created verification request does not match the verified user"))
+		return
+	}
+
+	respondJSON(w, http.StatusCreated, map[string]any{"request": saved})
+}
+
+func (s *Server) handleCancelVerification(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	if err := s.db.CancelVerificationRequest(r.Context(), user.Token, user.ID); err != nil {
+		s.writeDBError(w, r, err)
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleListVerificationRequests(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	requests, err := s.db.ListPendingVerificationRequests(r.Context(), user.Token)
+	if err != nil {
+		s.writeDBError(w, r, err)
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{"requests": requests})
+}
+
+func (s *Server) handleApproveVerification(w http.ResponseWriter, r *http.Request) {
+	s.decideVerification(w, r, true)
+}
+
+func (s *Server) handleRejectVerification(w http.ResponseWriter, r *http.Request) {
+	s.decideVerification(w, r, false)
+}
+
+func (s *Server) decideVerification(w http.ResponseWriter, r *http.Request, approve bool) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		respondError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		respondError(w, http.StatusNotFound, "not_found")
+		return
+	}
+
+	request, err := s.db.DecideVerificationRequest(r.Context(), user.Token, id, approve)
+	if err != nil {
+		var apiErr *supabase.APIError
+		if errors.As(err, &apiErr) && (apiErr.Status == http.StatusConflict || apiErr.Code == "22000") {
+			respondError(w, http.StatusConflict, "already_decided")
+			return
+		}
+
+		s.writeDBError(w, r, err)
+		return
+	}
+
+	wantStatus := "rejected"
+	if approve {
+		wantStatus = "approved"
+	}
+	if request.Status != wantStatus || request.DecidedBy != user.ID {
+		s.upstreamError(w, r, errors.New("decided verification request does not match the administrator action"))
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]any{"request": request})
 }
 
 func normalizeContent(value string) (string, bool) {

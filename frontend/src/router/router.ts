@@ -1,11 +1,13 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
+import { apiRequest } from '../lib/api'
 import { supabase } from '../lib/supabase'
 
 declare module 'vue-router' {
   interface RouteMeta {
     title?: string
     requiresAuth?: boolean
+    requiresAdmin?: boolean
     guestOnly?: boolean
   }
 }
@@ -42,6 +44,16 @@ const routes: RouteRecordRaw[] = [
     meta: { title: 'Профиль пользователя' },
   },
   {
+    path: '/admin/verification',
+    name: 'admin-verification',
+    component: () => import('../views/AdminVerificationView.vue'),
+    meta: {
+      title: 'Заявки на галочку',
+      requiresAuth: true,
+      requiresAdmin: true,
+    },
+  },
+  {
     path: '/account',
     redirect: { name: 'profile' },
   },
@@ -70,6 +82,17 @@ router.beforeEach(async (to) => {
 
   if (to.meta.requiresAuth && !isAuthenticated) {
     return { name: 'login', query: { redirect: to.fullPath } }
+  }
+
+  if (to.meta.requiresAdmin) {
+    try {
+      const data = await apiRequest<{ is_admin?: boolean }>('/api/me')
+      if (data.is_admin !== true) {
+        return { name: 'home' }
+      }
+    } catch {
+      return { name: 'home' }
+    }
   }
 
   if (to.meta.guestOnly && isAuthenticated) {

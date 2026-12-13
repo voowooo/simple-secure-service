@@ -27,6 +27,7 @@ function toProfile(value: unknown): Profile | null {
       typeof record.spotify_track_url === 'string' && record.spotify_track_url
         ? record.spotify_track_url
         : null,
+    verified: record.verified === true,
     created_at: typeof record.created_at === 'string' ? record.created_at : '',
   }
 }

@@ -7,10 +7,12 @@ import PostFeed from '../components/posts/PostFeed.vue'
 import AvatarPicker from '../components/profile/AvatarPicker.vue'
 import ProfileDetailsForm from '../components/profile/ProfileDetailsForm.vue'
 import ProfileHeader from '../components/profile/ProfileHeader.vue'
+import VerificationRequestCard from '../components/profile/VerificationRequestCard.vue'
 import { useAuth } from '../composables/useAuth'
 import { useAvatar } from '../composables/useAvatar'
 import { usePosts } from '../composables/usePosts'
 import { useProfile } from '../composables/useProfile'
+import { useVerification } from '../composables/useVerification'
 
 const router = useRouter()
 const { user, isReady, signOut } = useAuth()
@@ -44,6 +46,16 @@ const {
   loadProfile,
   saveProfile,
 } = useProfile()
+const {
+  request: verificationRequest,
+  isLoading: isVerificationLoading,
+  isSubmitting: isVerificationSubmitting,
+  errorMessage: verificationError,
+  successMessage: verificationSuccess,
+  loadRequest: loadVerification,
+  submitRequest: submitVerification,
+  cancelRequest: cancelVerification,
+} = useVerification()
 
 const isSigningOut = ref(false)
 const signOutError = ref('')
@@ -70,6 +82,7 @@ watch(
       void loadPosts(userId)
       void loadAvatar(userId)
       void loadProfile(userId)
+      void loadVerification()
     }
   },
   { immediate: true },
@@ -116,9 +129,21 @@ async function handleSignOut() {
         :avatar="avatar"
         :bio="profile?.bio ?? ''"
         :spotify-track-url="profile?.spotify_track_url ?? ''"
+        :verified="profile?.verified ?? false"
         :is-signing-out="isSigningOut"
         is-owner
         @sign-out="handleSignOut"
+      />
+
+      <VerificationRequestCard
+        :request="verificationRequest"
+        :verified="profile?.verified ?? false"
+        :loading="isVerificationLoading"
+        :submitting="isVerificationSubmitting"
+        :error="verificationError"
+        :success="verificationSuccess"
+        :on-submit="submitVerification"
+        :on-cancel="cancelVerification"
       />
 
       <ProfileDetailsForm

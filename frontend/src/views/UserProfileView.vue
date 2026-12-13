@@ -86,6 +86,7 @@ watch(() => route.params.id, load, { immediate: true })
         :avatar="profile?.avatar"
         :bio="profile?.bio ?? ''"
         :spotify-track-url="profile?.spotify_track_url ?? ''"
+        :verified="profile?.verified ?? false"
       />
 
       <AlertMessage v-if="profileError" variant="error">

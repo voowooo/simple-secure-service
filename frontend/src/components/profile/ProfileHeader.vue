@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import AppButton from '../AppButton.vue'
+import VerifiedBadge from '../VerifiedBadge.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -12,6 +13,7 @@ const props = withDefaults(
     avatar?: string
     bio?: string
     spotifyTrackUrl?: string
+    verified?: boolean
     isSigningOut?: boolean
     isOwner?: boolean
   }>(),
@@ -20,6 +22,7 @@ const props = withDefaults(
     avatar: '',
     bio: '',
     spotifyTrackUrl: '',
+    verified: false,
     isSigningOut: false,
     isOwner: false,
   },
@@ -51,7 +54,10 @@ const spotifyEmbedUrl = computed(() => {
           </div>
 
           <div class="flex w-full min-w-0 flex-col">
-            <h1 class="truncate text-2xl font-bold text-text-primary">{{ displayName }}</h1>
+            <div class="flex min-w-0 items-center gap-2">
+              <h1 class="truncate text-2xl font-bold text-text-primary">{{ displayName }}</h1>
+              <VerifiedBadge v-if="verified" size="md" />
+            </div>
             <p v-if="isOwner && email" class="mt-1 break-all text-sm text-secondary">{{ email }}</p>
             <p class="mt-2 text-xs text-secondary">На сайте с {{ memberSince }}</p>
 

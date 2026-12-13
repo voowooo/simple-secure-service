@@ -51,6 +51,12 @@ func New(cfg config.Config, db *supabase.Client, logger *slog.Logger) *Server {
 	mux.Handle("GET /api/me", s.requireAuth(http.HandlerFunc(s.handleMe)))
 	mux.Handle("PUT /api/me/profile", s.requireAuth(http.HandlerFunc(s.handleUpdateProfile)))
 	mux.Handle("PUT /api/me/avatar", s.requireAuth(http.HandlerFunc(s.handleSetAvatar)))
+	mux.Handle("GET /api/me/verification", s.requireAuth(http.HandlerFunc(s.handleMyVerification)))
+	mux.Handle("POST /api/me/verification", s.requireAuth(http.HandlerFunc(s.handleCreateVerification)))
+	mux.Handle("DELETE /api/me/verification", s.requireAuth(http.HandlerFunc(s.handleCancelVerification)))
+	mux.Handle("GET /api/admin/verification-requests", s.requireAdmin(http.HandlerFunc(s.handleListVerificationRequests)))
+	mux.Handle("POST /api/admin/verification-requests/{id}/approve", s.requireAdmin(http.HandlerFunc(s.handleApproveVerification)))
+	mux.Handle("POST /api/admin/verification-requests/{id}/reject", s.requireAdmin(http.HandlerFunc(s.handleRejectVerification)))
 	mux.Handle("POST /api/posts", s.requireAuth(http.HandlerFunc(s.handleCreatePost)))
 	mux.Handle("PATCH /api/posts/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdatePost)))
 	mux.Handle("DELETE /api/posts/{id}", s.requireAuth(http.HandlerFunc(s.handleDeletePost)))
@@ -100,6 +106,38 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 func userFromContext(ctx context.Context) (authUser, bool) {
 	user, ok := ctx.Value(userContextKey).(authUser)
 	return user, ok
+}
+
+// requireAdmin authenticates the request first, then asks the database
+// whether the verified caller is an administrator. The role is never read
+// from the request body, headers or frontend state.
+func (s *Server) requireAdmin(next http.Handler) http.Handler {
+	return s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, ok := userFromContext(r.Context())
+		if !ok {
+			respondError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+
+		isAdmin, err := s.db.IsAdmin(r.Context(), user.Token)
+		if err != nil {
+			var apiErr *supabase.APIError
+			if errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden) {
+				respondError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+
+			s.logger.Error("admin_check_failed", "path", r.URL.Path, "err", err)
+			respondError(w, http.StatusServiceUnavailable, "upstream_unavailable")
+			return
+		}
+		if !isAdmin {
+			respondError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	}))
 }
 
 func bearerToken(r *http.Request) (string, bool) {
