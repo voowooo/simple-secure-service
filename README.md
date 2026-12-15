@@ -5,6 +5,7 @@
 - `frontend/` — SPA на Vue 3, Vite и Tailwind CSS.
 - `server/` — HTTP API на Go: проверка токена, посты, аватар, профиль.
 - `supabase/migrations/` — схема БД, RLS-политики и триггеры.
+- `openapi.json` — спецификация HTTP API (OpenAPI 3.0.3).
 
 ## Быстрый запуск
 

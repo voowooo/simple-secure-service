@@ -1,0 +1,1224 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Simple Secure Service API",
+    "version": "1.0.0",
+    "description": "HTTP API учебного проекта: посты, профили, эмодзи-аватары, галочка подтверждения и очередь заявок.\n\nСервер проверяет access token через Supabase Auth на каждом защищённом запросе и передаёт токен пользователя в PostgREST, поэтому RLS в Postgres остаётся последней инстанцией. В браузере и на сервере используется только publishable (anon) key: ни `service_role`, ни пароль базы не нужны.\n\nПубличные маршруты: `GET /healthz`, `GET /api/avatars`, `GET /api/profiles/{id}`, `GET /api/posts`. Остальные требуют заголовок `Authorization: Bearer <access_token>`, а `/api/admin/*` дополнительно проверяет роль администратора в защищённой таблице `private.user_roles`.\n\nCORS preflight (`OPTIONS`) поддерживается для всех маршрутов и возвращает `204`."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8080",
+      "description": "Локальный Go-сервер"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Служебные",
+      "description": "Проверка доступности сервера."
+    },
+    {
+      "name": "Аватары",
+      "description": "Серверный whitelist эмодзи-аватаров."
+    },
+    {
+      "name": "Профили",
+      "description": "Публичные профили с описанием и одним треком Spotify."
+    },
+    {
+      "name": "Посты",
+      "description": "Публичная лента и посты текущего пользователя."
+    },
+    {
+      "name": "Пользователь",
+      "description": "Данные и настройки авторизованного пользователя."
+    },
+    {
+      "name": "Галочка",
+      "description": "Заявка на подтверждение аккаунта и её статус."
+    },
+    {
+      "name": "Администрирование",
+      "description": "Очередь заявок и решения администратора. Доступ только для администраторов."
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": [
+          "Служебные"
+        ],
+        "summary": "Проверка доступности",
+        "description": "Публичный маршрут. Не обращается к базе.",
+        "operationId": "getHealth",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Сервер работает.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/avatars": {
+      "get": {
+        "tags": [
+          "Аватары"
+        ],
+        "summary": "Список разрешённых аватаров",
+        "description": "Публичный маршрут. Возвращает полный серверный whitelist и аватар по умолчанию. Фронтенд использует этот список только для отображения: сервер всё равно проверяет значение при сохранении.",
+        "operationId": "listAvatars",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Whitelist аватаров.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvatarsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/profiles/{id}": {
+      "get": {
+        "tags": [
+          "Профили"
+        ],
+        "summary": "Публичный профиль пользователя",
+        "description": "Публичный маршрут. Если у пользователя ещё нет строки профиля, возвращаются значения по умолчанию (аватар `🙂`, пустые описание и ссылка). Email и служебные данные не раскрываются.",
+        "operationId": "getProfile",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Публичный профиль.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          }
+        }
+      }
+    },
+    "/api/posts": {
+      "get": {
+        "tags": [
+          "Посты"
+        ],
+        "summary": "Лента постов",
+        "description": "Публичный маршрут. Возвращает последние 50 постов по убыванию даты создания. Флаг `author_verified` вычисляется на сервере по таблице `verified_users`.",
+        "operationId": "listPosts",
+        "security": [],
+        "parameters": [
+          {
+            "name": "author_id",
+            "in": "query",
+            "required": false,
+            "description": "Вернуть только посты этого автора.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Список постов.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Посты"
+        ],
+        "summary": "Создать пост",
+        "description": "Автор берётся только из проверенного токена: поле `author_id` в теле не принимается, а триггер базы всё равно перезаписывает его из `auth.uid()`. Текст обрезается по краям и ограничен 2000 символами.",
+        "operationId": "createPost",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostInput"
+              },
+              "example": {
+                "content": "Привет, мир!"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Пост создан.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/api/posts/{id}": {
+      "patch": {
+        "tags": [
+          "Посты"
+        ],
+        "summary": "Изменить свой пост",
+        "description": "Изменить можно только собственный пост. Владение проверяется дважды: фильтром по `author_id` в запросе к базе и политикой RLS.",
+        "operationId": "updatePost",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PostId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostInput"
+              },
+              "example": {
+                "content": "Обновлённый текст"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Пост обновлён.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Посты"
+        ],
+        "summary": "Удалить свой пост",
+        "description": "Удалить можно только собственный пост; RLS не даёт затронуть чужие строки.",
+        "operationId": "deletePost",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PostId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Пост удалён.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/api/me": {
+      "get": {
+        "tags": [
+          "Пользователь"
+        ],
+        "summary": "Текущий пользователь",
+        "description": "Возвращает подтверждённые данные токена и флаги `is_admin` / `verified`. Оба флага fail-closed: при ошибке проверки возвращается `false`, а не доступ.",
+        "operationId": "getMe",
+        "responses": {
+          "200": {
+            "description": "Данные текущего пользователя.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/api/me/avatar": {
+      "put": {
+        "tags": [
+          "Пользователь"
+        ],
+        "summary": "Сменить аватар",
+        "description": "Значение должно точно совпадать с одним из аватаров из `GET /api/avatars`. На любой недопустимый вариант сервер отвечает одинаково: `400 {\"error\":\"invalid_request\"}` без списка, причины и эха значения.",
+        "operationId": "setMyAvatar",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AvatarInput"
+              },
+              "example": {
+                "avatar": "🐶"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Аватар сохранён.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvatarResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/api/me/profile": {
+      "put": {
+        "tags": [
+          "Пользователь"
+        ],
+        "summary": "Изменить свой профиль",
+        "description": "Менять профиль может только его владелец. Описание обрезается по краям, ограничено 100 символами и не допускает управляющих символов. Ссылка должна вести ровно на один трек `https://open.spotify.com/track/<22 символа>` с необязательным `?si=<1–64 символа>`. Пустая строка очищает поле.",
+        "operationId": "updateMyProfile",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileInput"
+              },
+              "example": {
+                "bio": "Коротко о себе",
+                "spotify_track_url": "https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F?si=849329e6551f4c54"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Профиль сохранён.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/api/me/verification": {
+      "get": {
+        "tags": [
+          "Галочка"
+        ],
+        "summary": "Своя заявка на галочку",
+        "description": "Возвращает последнюю заявку текущего пользователя или `null`, если заявок ещё не было.",
+        "operationId": "getMyVerificationRequest",
+        "responses": {
+          "200": {
+            "description": "Последняя заявка или `null`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyVerificationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Галочка"
+        ],
+        "summary": "Подать заявку на галочку",
+        "description": "Тело запроса должно быть пустым объектом `{}`: любые поля, включая `user_id` и `status`, отклоняются. Личность берётся из проверенного токена, а триггер базы всё равно перезаписывает `user_id` из `auth.uid()` и ставит `status = 'pending'`. У пользователя может быть только одна открытая заявка.",
+        "operationId": "createMyVerificationRequest",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              },
+              "example": {}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Заявка создана.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationRequestResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "Аккаунт уже подтверждён (`already_verified`) или открытая заявка уже существует (`request_exists`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "already_verified": {
+                    "value": {
+                      "error": "already_verified"
+                    }
+                  },
+                  "request_exists": {
+                    "value": {
+                      "error": "request_exists"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Галочка"
+        ],
+        "summary": "Отозвать свою заявку",
+        "description": "Отозвать можно только свою заявку в статусе `pending`. Если открытой заявки нет, возвращается `404 not_found`.",
+        "operationId": "cancelMyVerificationRequest",
+        "responses": {
+          "200": {
+            "description": "Заявка отозвана.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/api/admin/verification-requests": {
+      "get": {
+        "tags": [
+          "Администрирование"
+        ],
+        "summary": "Очередь заявок",
+        "description": "Только для администраторов. Сервер вызывает `public.is_admin()` с токеном пользователя, а RLS повторно ограничивает выборку. Возвращаются заявки в статусе `pending`, старые сначала.",
+        "operationId": "listVerificationRequests",
+        "responses": {
+          "200": {
+            "description": "Очередь заявок.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationRequestListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/api/admin/verification-requests/{id}/approve": {
+      "post": {
+        "tags": [
+          "Администрирование"
+        ],
+        "summary": "Одобрить заявку",
+        "description": "Только для администраторов. Тело запроса не читается. Решение выполняет `public.decide_verification_request()`, которая независимо проверяет роль администратора по `private.user_roles`; при одобрении создаётся запись в `verified_users`.",
+        "operationId": "approveVerificationRequest",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/VerificationRequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Заявка одобрена.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationRequestResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Заявка уже рассмотрена.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "already_decided"
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/api/admin/verification-requests/{id}/reject": {
+      "post": {
+        "tags": [
+          "Администрирование"
+        ],
+        "summary": "Отклонить заявку",
+        "description": "Только для администраторов. Тело запроса не читается. Решение выполняет `public.decide_verification_request()` с повторной проверкой роли администратора.",
+        "operationId": "rejectVerificationRequest",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/VerificationRequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Заявка отклонена.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationRequestResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Заявка уже рассмотрена.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "already_decided"
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Access token Supabase Auth. Сервер проверяет его через `GET /auth/v1/user` на каждом защищённом запросе."
+      }
+    },
+    "parameters": {
+      "UserId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "UUID пользователя.",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "PostId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "UUID поста.",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "VerificationRequestId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "UUID заявки на галочку.",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Некорректный запрос или недопустимое значение. Код уточняет поле: `invalid_request`, `invalid_content`, `invalid_bio` или `invalid_spotify_url`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "invalid_request"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Токен отсутствует, подделан или отклонён Supabase Auth.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "unauthorized"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Действие запрещено: чужая строка или отсутствие роли администратора.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "forbidden"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Объект не найден или не принадлежит вызывающему.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "not_found"
+            }
+          }
+        }
+      },
+      "UpstreamError": {
+        "description": "Ошибка при обращении к Supabase.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "upstream_error"
+            }
+          }
+        }
+      },
+      "UpstreamUnavailable": {
+        "description": "Supabase Auth или база временно недоступны.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "upstream_unavailable"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "description": "Единый формат ошибки. Текст причины наружу не отдаётся.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "invalid_content",
+              "invalid_bio",
+              "invalid_spotify_url",
+              "unauthorized",
+              "forbidden",
+              "not_found",
+              "already_verified",
+              "request_exists",
+              "already_decided",
+              "upstream_error",
+              "upstream_unavailable",
+              "internal_error"
+            ],
+            "description": "Машиночитаемый код ошибки."
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok"
+            ]
+          }
+        }
+      },
+      "AvatarsResponse": {
+        "type": "object",
+        "required": [
+          "avatars",
+          "default"
+        ],
+        "properties": {
+          "avatars": {
+            "type": "array",
+            "description": "Полный whitelist аватаров.",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "🙂",
+              "😎",
+              "🐶",
+              "🐱",
+              "🐼",
+              "🚀"
+            ]
+          },
+          "default": {
+            "type": "string",
+            "description": "Аватар для пользователей без сохранённого выбора.",
+            "example": "🙂"
+          }
+        }
+      },
+      "Me": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "is_admin",
+          "verified"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Идентификатор пользователя из проверенного токена."
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "is_admin": {
+            "type": "boolean",
+            "description": "Роль администратора из `private.user_roles`. Только подсказка для интерфейса: сервер проверяет роль заново на каждом `/api/admin/*`."
+          },
+          "verified": {
+            "type": "boolean",
+            "description": "Есть ли у пользователя галочка."
+          }
+        }
+      },
+      "Profile": {
+        "type": "object",
+        "required": [
+          "id",
+          "avatar",
+          "bio",
+          "spotify_track_url",
+          "verified",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "avatar": {
+            "type": "string",
+            "description": "Эмодзи из серверного whitelist."
+          },
+          "bio": {
+            "type": "string",
+            "description": "Публичное описание, не более 100 символов."
+          },
+          "spotify_track_url": {
+            "type": "string",
+            "description": "Ссылка на один трек Spotify. Пустая строка означает, что ссылка не задана."
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ProfileResponse": {
+        "type": "object",
+        "required": [
+          "profile"
+        ],
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/Profile"
+          }
+        }
+      },
+      "ProfileInput": {
+        "type": "object",
+        "description": "Неизвестные поля отклоняются. Оба поля необязательны; отсутствующее поле очищается.",
+        "properties": {
+          "bio": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "Описание без управляющих символов. Обрезается по краям."
+          },
+          "spotify_track_url": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "`https://open.spotify.com/track/<22 символа>` с необязательным `?si=<1–64 символа>` или пустая строка."
+          }
+        },
+        "example": {
+          "bio": "Коротко о себе",
+          "spotify_track_url": "https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F?si=849329e6551f4c54"
+        }
+      },
+      "AvatarInput": {
+        "type": "object",
+        "required": [
+          "avatar"
+        ],
+        "properties": {
+          "avatar": {
+            "type": "string",
+            "description": "Ровно один из аватаров `GET /api/avatars`."
+          }
+        },
+        "example": {
+          "avatar": "🐶"
+        }
+      },
+      "AvatarResponse": {
+        "type": "object",
+        "required": [
+          "avatar"
+        ],
+        "properties": {
+          "avatar": {
+            "type": "string"
+          }
+        }
+      },
+      "Post": {
+        "type": "object",
+        "required": [
+          "id",
+          "author_id",
+          "author_name",
+          "author_verified",
+          "content",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "author_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "author_name": {
+            "type": "string",
+            "description": "Отображаемое имя автора."
+          },
+          "author_verified": {
+            "type": "boolean",
+            "description": "Есть ли у автора галочка."
+          },
+          "content": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PostInput": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "description": "Неизвестные поля, включая `author_id`, отклоняются.",
+        "properties": {
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Текст поста. Обрезается по краям; пустая строка недопустима."
+          }
+        }
+      },
+      "PostResponse": {
+        "type": "object",
+        "required": [
+          "post"
+        ],
+        "properties": {
+          "post": {
+            "$ref": "#/components/schemas/Post"
+          }
+        }
+      },
+      "PostListResponse": {
+        "type": "object",
+        "required": [
+          "posts"
+        ],
+        "properties": {
+          "posts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Post"
+            }
+          }
+        }
+      },
+      "VerificationRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "status",
+          "created_at",
+          "updated_at",
+          "decided_at",
+          "decided_by"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Всегда `auth.uid()`: значение задаёт триггер базы."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decided_at": {
+            "type": "string",
+            "description": "Дата решения в формате RFC 3339 или пустая строка, пока заявка не рассмотрена."
+          },
+          "decided_by": {
+            "type": "string",
+            "description": "UUID администратора, принявшего решение, или пустая строка, пока заявка не рассмотрена."
+          }
+        }
+      },
+      "VerificationRequestResponse": {
+        "type": "object",
+        "required": [
+          "request"
+        ],
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/VerificationRequest"
+          }
+        }
+      },
+      "MyVerificationResponse": {
+        "type": "object",
+        "required": [
+          "request"
+        ],
+        "properties": {
+          "request": {
+            "type": "object",
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/VerificationRequest"
+              }
+            ],
+            "description": "Последняя заявка или `null`, если заявок нет."
+          }
+        }
+      },
+      "VerificationRequestListResponse": {
+        "type": "object",
+        "required": [
+          "requests"
+        ],
+        "properties": {
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VerificationRequest"
+            }
+          }
+        }
+      },
+      "OkResponse": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        }
+      }
+    }
+  }
+}

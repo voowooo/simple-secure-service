@@ -93,6 +93,13 @@ Authorization: Bearer <supabase access token>
 отклоняются с `400`, а автор всё равно проставляется триггером БД из
 `auth.uid()`.
 
+### OpenAPI
+
+Полная спецификация API лежит в [`../openapi.json`](../openapi.json)
+(OpenAPI 3.0.3): все маршруты, схемы запросов и ответов, коды ошибок и
+требования к токену. Файл можно открыть в Swagger Editor, Redoc или любом
+другом клиенте, поддерживающем OpenAPI.
+
 ## Аватар: whitelist и ошибка без причины
 
 Список разрешённых эмодзи задан в `internal/avatars/avatars.go` и отдаётся
