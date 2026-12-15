@@ -61,15 +61,8 @@ See `server/README.md` for endpoints, configuration and security notes.
 
 ## Posts
 
-Posts are stored in `public.posts`. Before using publishing, apply the SQL
-migration from the repository root:
-
-```text
-supabase/migrations/20261211120000_create_posts.sql
-```
-
-Open **Supabase Dashboard → SQL Editor**, paste the file and run it once. If you
-use the Supabase CLI, run `supabase db push` after linking the project.
+Posts are stored in `public.posts` in the configured Supabase project; the
+schema is already deployed.
 
 The frontend creates, edits and deletes posts through the Go API
 (`usePosts` → `src/lib/api.ts`). The API verifies the token, rejects any
@@ -91,17 +84,13 @@ Security model:
 Only the publishable/anon key belongs in the frontend. Never put the database
 password, `service_role` key, or secret key in this app.
 
-If the API returns `PGRST205`, make sure the migration was applied and that
-new tables are exposed in **Project Settings → Data API**.
+If the API returns `PGRST205`, make sure `public.posts` and `public.profiles`
+are exposed in **Project Settings → Data API**.
 
 ## Avatars
 
 Avatars are emoji stored as a Unicode string in `public.profiles.avatar`
-(`text`), not image files. Apply the second migration before using them:
-
-```text
-supabase/migrations/20261211130000_create_profiles.sql
-```
+(`text`), not image files.
 
 - Every user can read all avatars, so the feed can show them next to posts.
 - A user can only insert or update their own row (`id = auth.uid()`).
@@ -120,12 +109,7 @@ The same avatar is shown in `ProfileHeader` and on the user's posts in the feed.
 
 ## Profile details
 
-The profile also has a short description and one Spotify track link. Apply the
-third migration before using them:
-
-```text
-supabase/migrations/20261212120000_add_profile_details.sql
-```
+The profile also has a short description and one Spotify track link.
 
 - `bio` is public, at most 100 characters and cannot contain control characters.
 - `spotify_track_url` is public and must be a single track link:
@@ -146,11 +130,8 @@ exposes the email. A saved Spotify track is rendered as an embedded player
 
 ## Verification badges
 
-The fourth migration adds verification requests and badges:
-
-```text
-supabase/migrations/20261213120000_add_verification.sql
-```
+Verification requests and badges are stored in `public.verification_requests`
+and `public.verified_users`; administrator roles live in `private.user_roles`.
 
 - The own profile page shows the badge status, lets the user submit one request
   and withdraw it while it is pending.
@@ -164,8 +145,8 @@ supabase/migrations/20261213120000_add_verification.sql
   role on every `/api/admin/*` request, and the database function checks it
   again.
 
-Administrators are added manually in Supabase SQL Editor; see
-`supabase/README.md`.
+Administrators are added manually in Supabase SQL Editor with an
+`insert into private.user_roles` query; the app cannot change roles.
 
 `frontend/src/components/profile/VerificationRequestCard.vue` renders the own
 request, `AdminVerificationView.vue` renders the admin queue, and
