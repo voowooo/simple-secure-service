@@ -74,22 +74,6 @@ npm run dev
 Приложение откроется на `http://localhost:5173`. Зарегистрируйтесь через
 `/signup` — подтверждение email в проекте отключено, поэтому сразу можно войти.
 
-### 3. Администратор (необязательно)
-
-По умолчанию администраторов нет: галочку никто не сможет одобрить. Роль
-выдаётся только вручную в SQL Editor Supabase, через приложение или API это
-сделать нельзя by design. Найдите пользователя и добавьте роль:
-
-```sql
--- UUID пользователя: Authentication -> Users в дашборде
--- или:
-select id, email from auth.users order by created_at desc;
-
-insert into private.user_roles (user_id, role)
-values ('<uuid пользователя>', 'admin')
-on conflict (user_id) do update set role = excluded.role;
-```
-
 После этого обновите страницу: в боковом меню появится пункт «Заявки», а
 `/admin/verification` откроет очередь. Если доступа к SQL Editor нет,
 попросите владельца проекта выполнить запрос.
