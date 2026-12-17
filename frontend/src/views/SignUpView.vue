@@ -21,7 +21,7 @@ const isSubmitting = ref(false)
 const errorMessage = ref('')
 const successMessage = ref('')
 
-const MIN_PASSWORD_LENGTH = 6
+const MIN_PASSWORD_LENGTH = 8
 
 const canSubmit = computed(
   () =>
@@ -44,6 +44,11 @@ async function handleSubmit() {
 
   if (form.password.length < MIN_PASSWORD_LENGTH) {
     errorMessage.value = `Пароль должен содержать минимум ${MIN_PASSWORD_LENGTH} символов.`
+    return
+  }
+
+  if (!/[A-Za-z]/.test(form.password) || !/[0-9]/.test(form.password)) {
+    errorMessage.value = 'Пароль должен содержать буквы и цифры.'
     return
   }
 
@@ -118,7 +123,7 @@ async function handleSubmit() {
       type="password"
       name="password"
       autocomplete="new-password"
-      placeholder="Минимум 6 символов"
+      placeholder="Минимум 8 символов, буквы и цифры"
       :minlength="MIN_PASSWORD_LENGTH"
       required
     />

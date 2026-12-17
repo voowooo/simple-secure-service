@@ -3,7 +3,13 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import VerifiedBadge from '../VerifiedBadge.vue'
 import { MAX_POST_LENGTH } from '../../composables/usePosts'
+import { resolveApiUrl } from '../../lib/api'
 import { isEmojiAvatar } from '../../lib/avatar'
+import {
+  IMAGE_ACCEPT,
+  MAX_IMAGE_LABEL,
+  validateImageFile,
+} from '../../lib/image-upload'
 import { formatPostTime, wasEdited } from '../../lib/post-time'
 import type { Post } from '../../types/post'
 
@@ -13,12 +19,16 @@ const props = defineProps<{
   currentUserAvatar?: string
   onSave?: (id: string, content: string) => Promise<boolean>
   onDelete?: (id: string) => Promise<boolean>
+  onReplaceImage?: (id: string, image: File) => Promise<boolean>
+  onRemoveImage?: (id: string) => Promise<boolean>
 }>()
 
 const isEditing = ref(false)
 const isSaving = ref(false)
 const isDeleting = ref(false)
+const isImageBusy = ref(false)
 const confirmingDelete = ref(false)
+const imageError = ref('')
 const draft = ref(props.post.content)
 
 const canManage = computed(
@@ -26,6 +36,14 @@ const canManage = computed(
     Boolean(props.currentUserId && props.onSave && props.onDelete) &&
     props.currentUserId === props.post.author_id,
 )
+
+const canManageImage = computed(
+  () =>
+    Boolean(props.currentUserId && props.onReplaceImage) &&
+    props.currentUserId === props.post.author_id,
+)
+
+const imageUrl = computed(() => resolveApiUrl(props.post.image_url))
 
 const authorInitial = computed(() => props.post.author_name.charAt(0).toUpperCase() || '?')
 const avatarText = computed(() => {
@@ -85,6 +103,42 @@ async function remove() {
 
   if (!deleted) {
     confirmingDelete.value = false
+  }
+}
+
+async function handleImageChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+
+  if (!file || !props.onReplaceImage || isImageBusy.value) return
+
+  const problem = validateImageFile(file)
+  if (problem) {
+    imageError.value = problem
+    return
+  }
+
+  imageError.value = ''
+  isImageBusy.value = true
+  const saved = await props.onReplaceImage(props.post.id, file)
+  isImageBusy.value = false
+
+  if (!saved) {
+    imageError.value = 'Не удалось загрузить фото.'
+  }
+}
+
+async function removeImage() {
+  if (!props.onRemoveImage || isImageBusy.value) return
+
+  imageError.value = ''
+  isImageBusy.value = true
+  const removed = await props.onRemoveImage(props.post.id)
+  isImageBusy.value = false
+
+  if (!removed) {
+    imageError.value = 'Не удалось удалить фото.'
   }
 }
 </script>
@@ -157,6 +211,17 @@ async function remove() {
         <template v-else>
           <p class="mt-3 whitespace-pre-line break-words text-text-primary">{{ post.content }}</p>
 
+          <img
+            v-if="imageUrl"
+            :src="imageUrl"
+            alt="Изображение к посту"
+            loading="lazy"
+            decoding="async"
+            class="mt-3 max-h-[32rem] w-full rounded-xl bg-bg object-contain"
+          />
+
+          <p v-if="imageError" class="mt-2 text-xs text-red-300">{{ imageError }}</p>
+
           <div v-if="canManage" class="mt-3 flex flex-wrap items-center gap-3 text-xs">
             <button
               type="button"
@@ -165,6 +230,28 @@ async function remove() {
             >
               Редактировать
             </button>
+            <label
+              v-if="canManageImage"
+              class="cursor-pointer font-medium text-secondary transition hover:text-text-primary hover:underline"
+            >
+              {{ isImageBusy ? 'Загружаем…' : post.image_url ? 'Заменить фото' : 'Добавить фото' }}
+              <input
+                type="file"
+                class="sr-only"
+                :accept="IMAGE_ACCEPT"
+                :disabled="isImageBusy"
+                @change="handleImageChange"
+              />
+            </label>
+            <button
+              v-if="post.image_url && onRemoveImage"
+              type="button"
+              class="cursor-pointer font-medium text-secondary transition hover:text-text-primary hover:underline disabled:opacity-50"
+              :disabled="isImageBusy"
+              @click="removeImage"
+            >
+              Удалить фото
+            </button>
             <button
               type="button"
               class="cursor-pointer font-medium text-red-300 transition hover:text-red-200 hover:underline"
@@ -172,6 +259,9 @@ async function remove() {
             >
               Удалить
             </button>
+            <span v-if="canManageImage" class="text-secondary">
+              до {{ MAX_IMAGE_LABEL }}
+            </span>
           </div>
 
           <div

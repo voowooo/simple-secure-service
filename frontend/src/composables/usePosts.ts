@@ -1,6 +1,11 @@
 import { ref } from 'vue'
-import { supabase } from '../lib/supabase'
-import { apiRequest, getApiErrorMessage } from '../lib/api'
+import {
+  apiRequest,
+  deletePostImage,
+  getApiErrorMessage,
+  uploadPostImage,
+} from '../lib/api'
+import { validateImageFile } from '../lib/image-upload'
 import type { Post } from '../types/post'
 
 export const MAX_POST_LENGTH = 2000
@@ -11,37 +16,8 @@ export function usePosts() {
   const isSubmitting = ref(false)
   const errorMessage = ref('')
 
-  /**
-   * Attach public profile avatars to posts. Optional data: if the profiles
-   * query fails, posts still render with the author's initial.
-   */
-  async function attachAvatars(list: Post[]): Promise<Post[]> {
-    if (!supabase || !list.length) return list
-
-    const authorIds = [...new Set(list.map((post) => post.author_id))]
-
-    try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id, avatar')
-        .in('id', authorIds)
-
-      if (error || !data) return list
-
-      const avatars = new Map(
-        (data as { id: string; avatar: string }[]).map((profile) => [
-          profile.id,
-          profile.avatar,
-        ]),
-      )
-
-      return list.map((post) => ({
-        ...post,
-        author_avatar: avatars.get(post.author_id),
-      }))
-    } catch {
-      return list
-    }
+  function replacePost(next: Post) {
+    posts.value = posts.value.map((post) => (post.id === next.id ? next : post))
   }
 
   function normalizeContent(content: string): string | null {
@@ -72,7 +48,10 @@ export function usePosts() {
         auth: false,
       })
 
-      posts.value = await attachAvatars(data.posts ?? [])
+      // Author names and avatars come from the API. The frontend never reads
+      // public.profiles directly, so profiles cannot be enumerated with the
+      // publishable key.
+      posts.value = data.posts ?? []
     } catch (error) {
       errorMessage.value = getApiErrorMessage(error, 'Не удалось загрузить посты.')
     } finally {
@@ -80,9 +59,17 @@ export function usePosts() {
     }
   }
 
-  async function createPost(content: string): Promise<boolean> {
+  async function createPost(content: string, image?: File): Promise<boolean> {
     const normalized = normalizeContent(content)
     if (!normalized) return false
+
+    if (image) {
+      const problem = validateImageFile(image)
+      if (problem) {
+        errorMessage.value = problem
+        return false
+      }
+    }
 
     isSubmitting.value = true
     errorMessage.value = ''
@@ -100,7 +87,26 @@ export function usePosts() {
         return false
       }
 
-      posts.value = [{ ...data.post, author_avatar: undefined }, ...posts.value]
+      posts.value = [data.post, ...posts.value]
+
+      // The image is a second step because it needs the post id. A failed
+      // upload must not hide the successfully published text.
+      if (image) {
+        try {
+          const uploaded = await uploadPostImage<{ post?: Post }>(data.post.id, image)
+          if (uploaded.post) {
+            replacePost(uploaded.post)
+          } else {
+            errorMessage.value = 'Пост опубликован, но фото загрузить не удалось.'
+          }
+        } catch (error) {
+          errorMessage.value = getApiErrorMessage(
+            error,
+            'Пост опубликован, но фото загрузить не удалось.',
+          )
+        }
+      }
+
       return true
     } catch (error) {
       errorMessage.value = getApiErrorMessage(error, 'Не удалось опубликовать пост.')
@@ -126,15 +132,12 @@ export function usePosts() {
         },
       )
 
-      const updated = data.post
-      if (!updated) {
+      if (!data.post) {
         errorMessage.value = 'Сервер вернул некорректные данные поста.'
         return false
       }
 
-      posts.value = posts.value.map((post) =>
-        post.id === id ? { ...updated, author_avatar: post.author_avatar } : post,
-      )
+      replacePost(data.post)
       return true
     } catch (error) {
       errorMessage.value = getApiErrorMessage(error, 'Не удалось изменить пост.')
@@ -163,6 +166,54 @@ export function usePosts() {
     }
   }
 
+  async function replaceImage(id: string, image: File): Promise<boolean> {
+    const problem = validateImageFile(image)
+    if (problem) {
+      errorMessage.value = problem
+      return false
+    }
+
+    isSubmitting.value = true
+    errorMessage.value = ''
+
+    try {
+      const data = await uploadPostImage<{ post?: Post }>(id, image)
+      if (!data.post) {
+        errorMessage.value = 'Сервер вернул некорректные данные поста.'
+        return false
+      }
+
+      replacePost(data.post)
+      return true
+    } catch (error) {
+      errorMessage.value = getApiErrorMessage(error, 'Не удалось загрузить фото.')
+      return false
+    } finally {
+      isSubmitting.value = false
+    }
+  }
+
+  async function removeImage(id: string): Promise<boolean> {
+    isSubmitting.value = true
+    errorMessage.value = ''
+
+    try {
+      const data = await deletePostImage<{ post?: Post }>(id)
+      if (!data.post) {
+        errorMessage.value = 'Сервер вернул некорректные данные поста.'
+        return false
+      }
+
+      replacePost(data.post)
+      return true
+    } catch (error) {
+      errorMessage.value = getApiErrorMessage(error, 'Не удалось удалить фото.')
+      return false
+    } finally {
+      isSubmitting.value = false
+    }
+  }
+
   return {
     posts,
     isLoading,
@@ -172,5 +223,7 @@ export function usePosts() {
     createPost,
     updatePost,
     deletePost,
+    replaceImage,
+    removeImage,
   }
 }

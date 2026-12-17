@@ -8,12 +8,30 @@ import (
 	"unicode/utf8"
 )
 
-const MaxBioLength = 100
+const (
+	MaxBioLength         = 100
+	MaxDisplayNameLength = 40
+)
 
 var (
 	trackIDPattern = regexp.MustCompile(`^[0-9A-Za-z]{22}$`)
 	siPattern      = regexp.MustCompile(`^[0-9A-Za-z]{1,64}$`)
 )
+
+// NormalizeDisplayName validates the public display name. The name is chosen
+// by the user and never derived from the email address, so registering a
+// misleading email cannot change how a user appears to others. An empty name
+// is allowed and means "use the neutral default".
+func NormalizeDisplayName(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if utf8.RuneCountInString(value) > MaxDisplayNameLength {
+		return "", false
+	}
+	if strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return "", false
+	}
+	return value, true
+}
 
 // NormalizeBio trims the description and enforces the 100-character limit.
 // An empty description is valid. Control characters (including newlines) are

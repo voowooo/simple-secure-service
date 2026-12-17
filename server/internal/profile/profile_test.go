@@ -32,6 +32,31 @@ func TestNormalizeBio(t *testing.T) {
 	}
 }
 
+func TestNormalizeDisplayName(t *testing.T) {
+	valid := []string{"", "  Алиса  ", strings.Repeat("я", MaxDisplayNameLength)}
+	for _, input := range valid {
+		if _, ok := NormalizeDisplayName(input); !ok {
+			t.Fatalf("name %q was rejected, want valid", input)
+		}
+	}
+
+	normalized, ok := NormalizeDisplayName("  Алиса  ")
+	if !ok || normalized != "Алиса" {
+		t.Fatalf("normalized name = %q, %v", normalized, ok)
+	}
+
+	invalid := []string{
+		strings.Repeat("я", MaxDisplayNameLength+1),
+		"строка\nс переносом",
+		"таб\tвнутри",
+	}
+	for _, input := range invalid {
+		if _, ok := NormalizeDisplayName(input); ok {
+			t.Fatalf("name %q was accepted, want rejection", input)
+		}
+	}
+}
+
 func TestNormalizeSpotifyTrackURL(t *testing.T) {
 	valid := []string{
 		"",

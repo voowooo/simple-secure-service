@@ -3,8 +3,12 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,10 +43,13 @@ type fakeUpstream struct {
 	mu    sync.Mutex
 	calls []upstreamRequest
 
-	userID string
-	email  string
-	token  string
-	posts  []supabase.Post
+	userID         string
+	email          string
+	emailConfirmed bool
+	token          string
+	posts          []supabase.Post
+	postImagePath  *string
+	objects        map[string][]byte
 
 	isAdmin              bool
 	verified             map[string]bool
@@ -70,6 +77,12 @@ func (f *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		verified[id] = value
 	}
 	requests := append([]supabase.VerificationRequest(nil), f.verificationRequests...)
+	emailConfirmed := f.emailConfirmed
+	var imagePath *string
+	if f.postImagePath != nil {
+		value := *f.postImagePath
+		imagePath = &value
+	}
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -81,10 +94,29 @@ func (f *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"message":"invalid token"}`))
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": f.userID, "email": f.email})
+		confirmedAt := any(nil)
+		if emailConfirmed {
+			confirmedAt = "2026-01-01T00:00:00Z"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":                 f.userID,
+			"email":              f.email,
+			"email_confirmed_at": confirmedAt,
+		})
 
 	case r.URL.Path == "/rest/v1/posts" && r.Method == http.MethodGet:
-		_ = json.NewEncoder(w).Encode(f.posts)
+		authorFilter := strings.TrimPrefix(r.URL.Query().Get("author_id"), "eq.")
+		out := make([]supabase.Post, 0, len(f.posts))
+		for _, post := range f.posts {
+			if authorFilter != "" && post.AuthorID != authorFilter {
+				continue
+			}
+			if post.ID == testPostID {
+				post.ImagePath = imagePath
+			}
+			out = append(out, post)
+		}
+		_ = json.NewEncoder(w).Encode(out)
 
 	case r.URL.Path == "/rest/v1/posts" && r.Method == http.MethodPost:
 		var payload map[string]string
@@ -138,6 +170,7 @@ func (f *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id, _ := payload["id"].(string)
 		avatar, _ := payload["avatar"].(string)
 		bio, _ := payload["bio"].(string)
+		displayName, _ := payload["display_name"].(string)
 		spotifyTrackURL, _ := payload["spotify_track_url"].(string)
 		if avatar == "" {
 			avatar = "🙂"
@@ -150,11 +183,116 @@ func (f *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		_ = json.NewEncoder(w).Encode([]map[string]any{{
 			"id":                id,
+			"display_name":      displayName,
 			"avatar":            avatar,
 			"bio":               bio,
 			"spotify_track_url": link,
 			"created_at":        "2026-12-01T10:00:00Z",
 		}})
+
+	case r.URL.Path == "/rest/v1/rpc/get_public_profile":
+		var payload struct {
+			ID string `json:"p_id"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		if payload.ID != f.userID {
+			_ = json.NewEncoder(w).Encode([]supabase.Profile{})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{{
+			"id":                f.userID,
+			"display_name":      "alice",
+			"avatar":            "😎",
+			"bio":               "Люблю музыку",
+			"spotify_track_url": testSpotifyURL,
+			"created_at":        "2026-12-01T10:00:00Z",
+			"verified":          verified[f.userID],
+		}})
+
+	case r.URL.Path == "/rest/v1/rpc/get_public_profiles":
+		var payload struct {
+			IDs []string `json:"p_ids"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		out := []map[string]any{}
+		for _, id := range payload.IDs {
+			if id != f.userID {
+				continue
+			}
+			out = append(out, map[string]any{
+				"id":           f.userID,
+				"display_name": "alice",
+				"avatar":       "😎",
+			})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+
+	case r.URL.Path == "/rest/v1/rpc/attach_post_image":
+		var payload struct {
+			PostID string `json:"p_post_id"`
+			Path   string `json:"p_image_path"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		f.mu.Lock()
+		f.postImagePath = &payload.Path
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(supabase.Post{
+			ID:         payload.PostID,
+			AuthorID:   f.userID,
+			AuthorName: "alice",
+			Content:    "hello",
+			ImagePath:  &payload.Path,
+			CreatedAt:  "2026-12-12T10:00:00Z",
+			UpdatedAt:  "2026-12-12T10:00:00Z",
+		})
+
+	case r.URL.Path == "/rest/v1/rpc/clear_post_image":
+		var payload struct {
+			PostID string `json:"p_post_id"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		f.mu.Lock()
+		f.postImagePath = nil
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(supabase.Post{
+			ID:         payload.PostID,
+			AuthorID:   f.userID,
+			AuthorName: "alice",
+			Content:    "hello",
+			CreatedAt:  "2026-12-12T10:00:00Z",
+			UpdatedAt:  "2026-12-12T10:00:00Z",
+		})
+
+	case strings.HasPrefix(r.URL.Path, "/storage/v1/object/post-images/") && r.Method == http.MethodPost:
+		path := strings.TrimPrefix(r.URL.Path, "/storage/v1/object/post-images/")
+		f.mu.Lock()
+		f.objects[path] = append([]byte(nil), body...)
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"Key": path})
+
+	case strings.HasPrefix(r.URL.Path, "/storage/v1/object/authenticated/post-images/") && r.Method == http.MethodGet:
+		path := strings.TrimPrefix(r.URL.Path, "/storage/v1/object/authenticated/post-images/")
+		f.mu.Lock()
+		data, ok := f.objects[path]
+		f.mu.Unlock()
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+			return
+		}
+		_, _ = w.Write(data)
+
+	case r.URL.Path == "/storage/v1/object/post-images" && r.Method == http.MethodDelete:
+		var payload struct {
+			Prefixes []string `json:"prefixes"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		f.mu.Lock()
+		for _, path := range payload.Prefixes {
+			delete(f.objects, path)
+		}
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode([]map[string]string{})
 
 	case r.URL.Path == "/rest/v1/rpc/is_admin":
 		_ = json.NewEncoder(w).Encode(isAdmin)
@@ -293,6 +431,12 @@ func (f *fakeUpstream) setVerified(userID string, value bool) {
 	f.verified[userID] = value
 }
 
+func (f *fakeUpstream) setEmailConfirmed(value bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.emailConfirmed = value
+}
+
 func (f *fakeUpstream) setVerificationRequests(requests []supabase.VerificationRequest) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -303,11 +447,13 @@ func newTestServer(t *testing.T) (*httptest.Server, *fakeUpstream) {
 	t.Helper()
 
 	fake := &fakeUpstream{
-		t:        t,
-		userID:   testUserID,
-		email:    testEmail,
-		token:    testToken,
-		verified: map[string]bool{},
+		t:              t,
+		userID:         testUserID,
+		email:          testEmail,
+		emailConfirmed: true,
+		token:          testToken,
+		verified:       map[string]bool{},
+		objects:        map[string][]byte{},
 		posts: []supabase.Post{{
 			ID:         testPostID,
 			AuthorID:   testUserID,
@@ -375,6 +521,57 @@ func decodeMap(t *testing.T, resp *http.Response) map[string]any {
 		t.Fatalf("decode response: %v", err)
 	}
 	return payload
+}
+
+func doMultipartRequest(t *testing.T, server *httptest.Server, path, token, field, filename string, data []byte) *http.Response {
+	t.Helper()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile(field, filename)
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := part.Write(data); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close writer: %v", err)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, server.URL+path, &body)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+
+	return resp
+}
+
+func testPNG(t *testing.T) []byte {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, 64, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 64; x++ {
+			img.Set(x, y, color.RGBA{R: 20, G: 120, B: 200, A: 255})
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
 }
 
 func TestHealthAndAvatarsArePublic(t *testing.T) {
@@ -956,26 +1153,27 @@ func TestPublicProfile(t *testing.T) {
 	if list.Authorization != "Bearer "+testAPIKey {
 		t.Fatalf("public profile read used %q, want the publishable key", list.Authorization)
 	}
-	if !strings.Contains(list.Query, "id=eq."+testUserID) {
-		t.Fatalf("profile query = %s", list.Query)
+	if list.Path != "/rest/v1/rpc/get_public_profile" {
+		t.Fatalf("profile path = %s, want the public RPC", list.Path)
+	}
+	if !strings.Contains(list.Body, `"p_id":"`+testUserID+`"`) {
+		t.Fatalf("profile body = %s", list.Body)
 	}
 
-	// A user without a profile row still gets public defaults, not an error.
+	// An unknown profile is an honest 404 instead of a synthetic success that
+	// hides whether the row exists.
 	otherID := "33333333-3333-4333-8333-333333333333"
 	resp = doRequest(t, server, http.MethodGet, "/api/profiles/"+otherID, "", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("missing profile status = %d, want 200", resp.StatusCode)
-	}
-	if payload := decodeMap(t, resp); payload["profile"].(map[string]any)["id"] != otherID {
-		t.Fatalf("default profile payload = %#v", payload)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing profile status = %d, want 404", resp.StatusCode)
 	}
 
-	before := fake.count(http.MethodGet, "/rest/v1/profiles")
+	before := fake.count(http.MethodPost, "/rest/v1/rpc/get_public_profile")
 	resp = doRequest(t, server, http.MethodGet, "/api/profiles/not-a-uuid", "", nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("malformed profile status = %d, want 404", resp.StatusCode)
 	}
-	if got := fake.count(http.MethodGet, "/rest/v1/profiles"); got != before {
+	if got := fake.count(http.MethodPost, "/rest/v1/rpc/get_public_profile"); got != before {
 		t.Fatalf("malformed profile id reached the database")
 	}
 }
@@ -984,6 +1182,7 @@ func TestUpdateProfileValidatesBioAndSpotifyURL(t *testing.T) {
 	server, fake := newTestServer(t)
 
 	resp := doRequest(t, server, http.MethodPut, "/api/me/profile", testToken, map[string]string{
+		"display_name":      "  Алиса  ",
 		"bio":               "  Люблю музыку  ",
 		"spotify_track_url": testSpotifyURL,
 	})
@@ -994,6 +1193,9 @@ func TestUpdateProfileValidatesBioAndSpotifyURL(t *testing.T) {
 	saved, ok := payload["profile"].(map[string]any)
 	if !ok {
 		t.Fatalf("payload = %#v", payload)
+	}
+	if saved["display_name"] != "Алиса" {
+		t.Fatalf("display_name = %#v, want trimmed value", saved["display_name"])
 	}
 	if saved["bio"] != "Люблю музыку" {
 		t.Fatalf("bio = %#v, want trimmed value", saved["bio"])
@@ -1019,11 +1221,24 @@ func TestUpdateProfileValidatesBioAndSpotifyURL(t *testing.T) {
 	if !strings.Contains(upsert.Body, `"spotify_track_url":"`+testSpotifyURL+`"`) {
 		t.Fatalf("profile call does not contain the link: %s", upsert.Body)
 	}
+	if !strings.Contains(upsert.Body, `"display_name":"Алиса"`) {
+		t.Fatalf("profile call does not contain the display name: %s", upsert.Body)
+	}
 	if strings.Contains(upsert.Body, `"avatar"`) {
 		t.Fatalf("profile details call must not overwrite the avatar: %s", upsert.Body)
 	}
 
 	before := fake.count(http.MethodPost, "/rest/v1/profiles")
+
+	resp = doRequest(t, server, http.MethodPut, "/api/me/profile", testToken, map[string]string{
+		"display_name": strings.Repeat("я", 41),
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("long display name status = %d, want 400", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["error"] != "invalid_display_name" {
+		t.Fatalf("long display name payload = %#v", payload)
+	}
 
 	invalidBio := strings.Repeat("я", 101)
 	resp = doRequest(t, server, http.MethodPut, "/api/me/profile", testToken, map[string]string{
@@ -1102,7 +1317,7 @@ func TestPublicPostList(t *testing.T) {
 	if list.Authorization != "Bearer "+testAPIKey {
 		t.Fatalf("public read used %q, want the publishable key", list.Authorization)
 	}
-	if !strings.Contains(list.Query, "limit=50") || !strings.Contains(list.Query, "order=created_at.desc") {
+	if !strings.Contains(list.Query, "limit=31") || !strings.Contains(list.Query, "offset=0") || !strings.Contains(list.Query, "order=created_at.desc") {
 		t.Fatalf("list query = %s", list.Query)
 	}
 
@@ -1160,5 +1375,229 @@ func TestCORSPreflight(t *testing.T) {
 	}
 	if got := resp.Header.Get("Access-Control-Allow-Headers"); !strings.Contains(got, "Authorization") {
 		t.Fatalf("allow headers = %q", got)
+	}
+}
+
+func TestSecurityHeadersAreSet(t *testing.T) {
+	server, _ := newTestServer(t)
+
+	resp := doRequest(t, server, http.MethodGet, "/api/posts", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	want := map[string]string{
+		"X-Content-Type-Options":       "nosniff",
+		"X-Frame-Options":              "DENY",
+		"Referrer-Policy":              "no-referrer",
+		"Cache-Control":                "no-store",
+		"Cross-Origin-Resource-Policy": "cross-origin",
+	}
+	for name, value := range want {
+		if got := resp.Header.Get(name); got != value {
+			t.Fatalf("%s = %q, want %q", name, got, value)
+		}
+	}
+	if got := resp.Header.Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'none'") {
+		t.Fatalf("CSP = %q", got)
+	}
+	if got := resp.Header.Get("Strict-Transport-Security"); !strings.Contains(got, "max-age=") {
+		t.Fatalf("HSTS = %q", got)
+	}
+}
+
+func TestJSONContentTypeIsRequired(t *testing.T) {
+	server, fake := newTestServer(t)
+
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/api/posts", strings.NewReader(`{"content":"hello"}`))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("status = %d, want 415", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["error"] != "unsupported_media_type" {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if got := fake.count(http.MethodPost, "/rest/v1/posts"); got != 0 {
+		t.Fatalf("request without a JSON content type reached the database")
+	}
+}
+
+func TestUnconfirmedEmailCannotWrite(t *testing.T) {
+	server, fake := newTestServer(t)
+	fake.setEmailConfirmed(false)
+
+	resp := doRequest(t, server, http.MethodGet, "/api/me", testToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("read status = %d, want 200", resp.StatusCode)
+	}
+
+	resp = doRequest(t, server, http.MethodPost, "/api/posts", testToken, map[string]string{"content": "hello"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("write status = %d, want 403", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["error"] != "email_not_confirmed" {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if got := fake.count(http.MethodPost, "/rest/v1/posts"); got != 0 {
+		t.Fatalf("unconfirmed account reached the database")
+	}
+}
+
+func TestPostPagination(t *testing.T) {
+	server, fake := newTestServer(t)
+
+	resp := doRequest(t, server, http.MethodGet, "/api/posts?limit=10&offset=20", "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	list, ok := fake.lastCall(http.MethodGet, "/rest/v1/posts")
+	if !ok {
+		t.Fatalf("post list was not forwarded")
+	}
+	if !strings.Contains(list.Query, "limit=11") || !strings.Contains(list.Query, "offset=20") {
+		t.Fatalf("list query = %s", list.Query)
+	}
+
+	for _, query := range []string{"limit=0", "limit=51", "limit=abc", "offset=-1", "offset=abc"} {
+		resp := doRequest(t, server, http.MethodGet, "/api/posts?"+query, "", nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s status = %d, want 400", query, resp.StatusCode)
+		}
+	}
+}
+
+func TestPostImageLifecycle(t *testing.T) {
+	server, fake := newTestServer(t)
+
+	pngData := testPNG(t)
+	resp := doMultipartRequest(t, server, "/api/posts/"+testPostID+"/image", testToken, "image", "photo.png", pngData)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("upload status = %d, want 200", resp.StatusCode)
+	}
+
+	payload := decodeMap(t, resp)
+	post, ok := payload["post"].(map[string]any)
+	if !ok {
+		t.Fatalf("payload = %#v", payload)
+	}
+	imageURL, ok := post["image_url"].(string)
+	if !ok || !strings.HasPrefix(imageURL, "/api/posts/"+testPostID+"/image?v=") {
+		t.Fatalf("image_url = %#v", post["image_url"])
+	}
+	for key := range post {
+		if strings.Contains(key, "image_path") {
+			t.Fatalf("internal image_path leaked: %#v", post)
+		}
+	}
+
+	attach, ok := fake.lastCall(http.MethodPost, "/rest/v1/rpc/attach_post_image")
+	if !ok {
+		t.Fatalf("attach RPC was not called: %#v", fake.snapshot())
+	}
+	if !strings.Contains(attach.Body, `"p_post_id":"`+testPostID+`"`) {
+		t.Fatalf("attach body = %s", attach.Body)
+	}
+	if !strings.Contains(attach.Body, `"p_image_path":"`+testUserID+`/`+testPostID+`/`) {
+		t.Fatalf("image is not stored in the caller's folder: %s", attach.Body)
+	}
+
+	resp = doRequest(t, server, http.MethodGet, imageURL, "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxy status = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Type"); got != "image/png" {
+		t.Fatalf("content type = %q", got)
+	}
+	if got := resp.Header.Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Fatalf("cache control = %q", got)
+	}
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		t.Fatalf("missing ETag")
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read image: %v", err)
+	}
+	if len(body) == 0 || !bytes.Equal(body[:8], []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}) {
+		t.Fatalf("proxy did not return the stored PNG")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, server.URL+imageURL, nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("If-None-Match", etag)
+	notModified, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("conditional request: %v", err)
+	}
+	defer notModified.Body.Close()
+	if notModified.StatusCode != http.StatusNotModified {
+		t.Fatalf("conditional status = %d, want 304", notModified.StatusCode)
+	}
+
+	resp = doRequest(t, server, http.MethodDelete, "/api/posts/"+testPostID+"/image", testToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete status = %d, want 200", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["post"].(map[string]any)["image_url"] != nil {
+		t.Fatalf("image_url was not cleared: %#v", payload)
+	}
+
+	resp = doRequest(t, server, http.MethodGet, imageURL, "", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("deleted image status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestPostImageRejectsNonImageBytes(t *testing.T) {
+	server, fake := newTestServer(t)
+
+	resp := doMultipartRequest(t, server, "/api/posts/"+testPostID+"/image", testToken, "image", "payload.svg", []byte(`<svg onload="alert(1)"/>`))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["error"] != "invalid_image" {
+		t.Fatalf("payload = %#v", payload)
+	}
+	for _, call := range fake.snapshot() {
+		if strings.HasPrefix(call.Path, "/storage/v1/object/post-images/") {
+			t.Fatalf("unsupported image reached Storage: %#v", call)
+		}
+	}
+}
+
+func TestPostCreationRateLimit(t *testing.T) {
+	server, _ := newTestServer(t)
+
+	for i := 0; i < 10; i++ {
+		resp := doRequest(t, server, http.MethodPost, "/api/posts", testToken, map[string]string{"content": "hello"})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("request %d status = %d, want 201", i+1, resp.StatusCode)
+		}
+		_ = resp.Body.Close()
+	}
+
+	resp := doRequest(t, server, http.MethodPost, "/api/posts", testToken, map[string]string{"content": "hello"})
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("rate limited status = %d, want 429", resp.StatusCode)
+	}
+	if payload := decodeMap(t, resp); payload["error"] != "rate_limited" {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("missing Retry-After header")
 	}
 }

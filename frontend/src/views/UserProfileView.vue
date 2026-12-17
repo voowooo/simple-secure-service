@@ -32,7 +32,7 @@ const isOwnProfile = computed(
   () => Boolean(user.value?.id) && user.value?.id === userId.value,
 )
 const displayName = computed(
-  () => posts.value[0]?.author_name || 'Пользователь',
+  () => profile.value?.display_name || 'Пользователь',
 )
 const initials = computed(
   () => displayName.value.charAt(0).toUpperCase() || '?',

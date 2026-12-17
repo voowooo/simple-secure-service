@@ -36,6 +36,8 @@ const {
   createPost,
   updatePost,
   deletePost,
+  replaceImage,
+  removeImage,
 } = usePosts()
 const {
   profile,
@@ -60,8 +62,12 @@ const {
 const isSigningOut = ref(false)
 const signOutError = ref('')
 
-const displayName = computed(() => user.value?.email?.split('@')[0] ?? 'Пользователь')
-const initials = computed(() => displayName.value.charAt(0).toUpperCase() || '?')
+const displayName = computed(
+  () => profile.value?.display_name || 'Пользователь',
+)
+const initials = computed(
+  () => displayName.value.charAt(0).toUpperCase() || '?',
+)
 
 const memberSince = computed(() => {
   if (!user.value?.created_at) return '—'
@@ -147,6 +153,7 @@ async function handleSignOut() {
       />
 
       <ProfileDetailsForm
+        :display-name="profile?.display_name ?? ''"
         :bio="profile?.bio ?? ''"
         :spotify-track-url="profile?.spotify_track_url ?? ''"
         :saving="isProfileSaving"
@@ -184,6 +191,8 @@ async function handleSignOut() {
         :on-create="createPost"
         :on-save="updatePost"
         :on-delete="deletePost"
+        :on-replace-image="replaceImage"
+        :on-remove-image="removeImage"
         @retry="reloadOwnPosts"
       />
     </template>

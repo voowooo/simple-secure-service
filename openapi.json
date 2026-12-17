@@ -99,7 +99,7 @@
           "Профили"
         ],
         "summary": "Публичный профиль пользователя",
-        "description": "Публичный маршрут. Если у пользователя ещё нет строки профиля, возвращаются значения по умолчанию (аватар `🙂`, пустые описание и ссылка). Email и служебные данные не раскрываются.",
+        "description": "Публичный маршрут. Возвращает только публичные поля (имя, аватар, описание и трек) через security-definer RPC. Email и служебные данные не раскрываются. Несуществующий профиль даёт честный `404`, поэтому перебором нельзя отличить отсутствующего пользователя от скрытого.",
         "operationId": "getProfile",
         "security": [],
         "parameters": [
@@ -133,7 +133,7 @@
           "Посты"
         ],
         "summary": "Лента постов",
-        "description": "Публичный маршрут. Возвращает последние 50 постов по убыванию даты создания. Флаг `author_verified` вычисляется на сервере по таблице `verified_users`.",
+        "description": "Публичный маршрут. Отдаёт посты по убыванию даты создания с постраничной навигацией. `author_name` и `author_avatar` берутся из публичного RPC профилей, поэтому email никогда не попадает в ленту. Флаг `author_verified` вычисляется на сервере по таблице `verified_users`.",
         "operationId": "listPosts",
         "security": [],
         "parameters": [
@@ -145,6 +145,29 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Размер страницы, от 1 до 50. По умолчанию 30.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 30
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Смещение от начала списка. По умолчанию 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           }
         ],
@@ -310,6 +333,168 @@
           },
           "503": {
             "$ref": "#/components/responses/UpstreamUnavailable"
+          }
+        }
+      }
+    },
+    "/api/posts/{id}/image": {
+      "get": {
+        "tags": [
+          "Посты"
+        ],
+        "summary": "Изображение поста",
+        "description": "Публичный прокси к приватному объекту Storage. Сервер заново проверяет сигнатуру файла и отдаёт только JPEG или PNG. Ответ кэшируется навсегда: URL содержит версию, которая меняется при замене фото. Поддерживается `If-None-Match` и ответ `304`.",
+        "operationId": "getPostImage",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PostId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Байты изображения.",
+            "headers": {
+              "ETag": {
+                "description": "Хэш сохранённых байтов.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Изображение не изменилось."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Посты"
+        ],
+        "summary": "Загрузить или заменить изображение поста",
+        "description": "Второй шаг после создания поста. Требует авторизации и владения постом. Тело — `multipart/form-data` с полем `image`. Имя файла и заявленный MIME-тип игнорируются: сервер декодирует пиксели, проверяет размеры, перекодирует изображение и сохраняет его в приватный bucket в папке пользователя. Допустимы JPEG, PNG и WebP до 5 МБ; результат — JPEG или PNG.",
+        "operationId": "uploadPostImage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PostId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "image"
+                ],
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Изображение сохранено, пост обновлён.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Посты"
+        ],
+        "summary": "Удалить изображение поста",
+        "description": "Убирает ссылку на изображение и удаляет приватный объект Storage. Доступно только автору поста.",
+        "operationId": "deletePostImage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/PostId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Изображение удалено.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamError"
           }
         }
       }
@@ -839,6 +1024,52 @@
             }
           }
         }
+      },
+      "RateLimited": {
+        "description": "Превышен лимит запросов. Заголовок `Retry-After` содержит паузу в секундах.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "rate_limited"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "JSON-запрос без `Content-Type: application/json`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "unsupported_media_type"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "Файл больше 5 МБ или изображение превышает безопасные размеры.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "image_too_large"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -855,7 +1086,13 @@
               "invalid_request",
               "invalid_content",
               "invalid_bio",
+              "invalid_display_name",
               "invalid_spotify_url",
+              "invalid_image",
+              "image_too_large",
+              "unsupported_media_type",
+              "rate_limited",
+              "email_not_confirmed",
               "unauthorized",
               "forbidden",
               "not_found",
@@ -918,6 +1155,7 @@
         "required": [
           "id",
           "email",
+          "email_confirmed",
           "is_admin",
           "verified"
         ],
@@ -930,6 +1168,10 @@
           "email": {
             "type": "string",
             "format": "email"
+          },
+          "email_confirmed": {
+            "type": "boolean",
+            "description": "Подтверждён ли email в Supabase Auth. Запись в посты и профиль требует подтверждённого адреса."
           },
           "is_admin": {
             "type": "boolean",
@@ -945,6 +1187,7 @@
         "type": "object",
         "required": [
           "id",
+          "display_name",
           "avatar",
           "bio",
           "spotify_track_url",
@@ -955,6 +1198,10 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Публичное имя, выбранное пользователем. Не выводится из email."
           },
           "avatar": {
             "type": "string",
@@ -990,8 +1237,13 @@
       },
       "ProfileInput": {
         "type": "object",
-        "description": "Неизвестные поля отклоняются. Оба поля необязательны; отсутствующее поле очищается.",
+        "description": "Неизвестные поля отклоняются. Все поля необязательны; отсутствующее поле очищается.",
         "properties": {
+          "display_name": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Публичное имя без управляющих символов. Пустая строка означает нейтральное «Пользователь»."
+          },
           "bio": {
             "type": "string",
             "maxLength": 100,
@@ -1004,6 +1256,7 @@
           }
         },
         "example": {
+          "display_name": "Алиса",
           "bio": "Коротко о себе",
           "spotify_track_url": "https://open.spotify.com/track/14rFTLv2L9tZ0CdOIiMX6F?si=849329e6551f4c54"
         }
@@ -1040,8 +1293,10 @@
           "id",
           "author_id",
           "author_name",
+          "author_avatar",
           "author_verified",
           "content",
+          "image_url",
           "created_at",
           "updated_at"
         ],
@@ -1056,7 +1311,11 @@
           },
           "author_name": {
             "type": "string",
-            "description": "Отображаемое имя автора."
+            "description": "Публичное имя автора из профиля. Никогда не выводится из email."
+          },
+          "author_avatar": {
+            "type": "string",
+            "description": "Эмодзи-аватар автора или пустая строка."
           },
           "author_verified": {
             "type": "boolean",
@@ -1064,6 +1323,11 @@
           },
           "content": {
             "type": "string"
+          },
+          "image_url": {
+            "type": "string",
+            "nullable": true,
+            "description": "Версионированный URL `/api/posts/{id}/image?v=…` или `null`. Внутренний `image_path` не раскрывается."
           },
           "created_at": {
             "type": "string",
@@ -1104,7 +1368,8 @@
       "PostListResponse": {
         "type": "object",
         "required": [
-          "posts"
+          "posts",
+          "has_more"
         ],
         "properties": {
           "posts": {
@@ -1112,6 +1377,10 @@
             "items": {
               "$ref": "#/components/schemas/Post"
             }
+          },
+          "has_more": {
+            "type": "boolean",
+            "description": "Есть ли ещё посты после этой страницы."
           }
         }
       },

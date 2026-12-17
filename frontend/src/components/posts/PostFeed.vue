@@ -19,9 +19,11 @@ const props = withDefaults(
     canPublish?: boolean
     emptyText?: string
     composerPlaceholder?: string
-    onCreate?: (content: string) => Promise<boolean>
+    onCreate?: (content: string, image?: File) => Promise<boolean>
     onSave?: (id: string, content: string) => Promise<boolean>
     onDelete?: (id: string) => Promise<boolean>
+    onReplaceImage?: (id: string, image: File) => Promise<boolean>
+    onRemoveImage?: (id: string) => Promise<boolean>
   }>(),
   {
     subtitle: '',
@@ -92,6 +94,8 @@ const countLabel = computed(() => formatPostCount(props.posts.length))
         :current-user-avatar="currentUserAvatar"
         :on-save="onSave"
         :on-delete="onDelete"
+        :on-replace-image="onReplaceImage"
+        :on-remove-image="onRemoveImage"
       />
     </template>
   </section>

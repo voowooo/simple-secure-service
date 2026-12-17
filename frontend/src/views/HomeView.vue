@@ -16,6 +16,8 @@ const {
   createPost,
   updatePost,
   deletePost,
+  replaceImage,
+  removeImage,
 } = usePosts()
 
 watch(
@@ -49,6 +51,8 @@ onMounted(() => {
     :on-create="createPost"
     :on-save="updatePost"
     :on-delete="deletePost"
+    :on-replace-image="replaceImage"
+    :on-remove-image="removeImage"
     @retry="loadPosts()"
   />
 </template>

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import AlertMessage from '../AlertMessage.vue'
-import { MAX_BIO_LENGTH } from '../../composables/useProfile'
+import { MAX_BIO_LENGTH, MAX_DISPLAY_NAME_LENGTH } from '../../composables/useProfile'
 import type { ProfileDetailsInput } from '../../composables/useProfile'
 
 const props = withDefaults(
   defineProps<{
+    displayName: string
     bio: string
     spotifyTrackUrl: string
     saving?: boolean
@@ -22,16 +23,26 @@ const props = withDefaults(
   },
 )
 
+const nameDraft = ref(props.displayName)
 const bioDraft = ref(props.bio)
 const linkDraft = ref(props.spotifyTrackUrl)
 
+const nameLength = computed(() => Array.from(nameDraft.value).length)
 const bioLength = computed(() => Array.from(bioDraft.value).length)
 const canSave = computed(
   () =>
     Boolean(props.onSave) &&
     !props.saving &&
     !props.loading &&
-    bioLength.value <= MAX_BIO_LENGTH,
+    bioLength.value <= MAX_BIO_LENGTH &&
+    nameLength.value <= MAX_DISPLAY_NAME_LENGTH,
+)
+
+watch(
+  () => props.displayName,
+  (value) => {
+    if (!props.saving) nameDraft.value = value
+  },
 )
 
 watch(
@@ -52,6 +63,7 @@ async function submit() {
   if (!canSave.value || !props.onSave) return
 
   await props.onSave({
+    displayName: nameDraft.value,
     bio: bioDraft.value,
     spotifyTrackUrl: linkDraft.value,
   })
@@ -65,11 +77,32 @@ async function submit() {
         О себе
       </h2>
       <p class="mt-1 text-sm text-secondary">
-        Описание и ссылка на трек видны всем. Редактировать их можете только вы.
+        Имя, описание и ссылка на трек видны всем. Редактировать их можете только вы.
       </p>
     </div>
 
     <form class="mt-5 space-y-4" @submit.prevent="submit">
+      <div>
+        <label for="profile-name" class="text-sm font-medium text-text-primary">
+          Отображаемое имя
+        </label>
+        <input
+          id="profile-name"
+          v-model="nameDraft"
+          type="text"
+          autocomplete="nickname"
+          placeholder="Как вас показывать другим"
+          :disabled="loading || saving"
+          class="mt-2 w-full rounded-xl border border-white/10 bg-bg px-4 py-3 text-text-primary outline-none transition focus:border-white/30 focus:ring-2 focus:ring-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+        />
+        <p
+          class="mt-1 text-xs"
+          :class="nameLength > MAX_DISPLAY_NAME_LENGTH ? 'text-red-300' : 'text-secondary'"
+        >
+          {{ nameLength }} / {{ MAX_DISPLAY_NAME_LENGTH }}. Имя выбираете вы — email и его часть никогда не показываются другим.
+        </p>
+      </div>
+
       <div>
         <label for="profile-bio" class="text-sm font-medium text-text-primary">
           Описание

@@ -1,5 +1,4 @@
 import { ref } from 'vue'
-import { supabase } from '../lib/supabase'
 import { ApiError, apiRequest } from '../lib/api'
 import { AVATAR_OPTIONS, DEFAULT_AVATAR } from '../lib/avatar'
 
@@ -32,29 +31,27 @@ export function useAvatar() {
   }
 
   async function loadAvatar(userId: string) {
-    if (!supabase) {
-      errorMessage.value = 'Supabase не настроен. Проверьте frontend/.env.'
-      return
-    }
-
     isLoading.value = true
     errorMessage.value = ''
 
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('avatar')
-        .eq('id', userId)
-        .maybeSingle()
+      // The Go API resolves the avatar through a security-definer RPC. The
+      // browser never reads public.profiles directly, so the publishable key
+      // cannot be used to enumerate users.
+      const data = await apiRequest<{ profile?: { avatar?: unknown } }>(
+        `/api/profiles/${encodeURIComponent(userId)}`,
+        { auth: false },
+      )
 
-      if (error) {
-        errorMessage.value = 'Не удалось загрузить аватар.'
-        return
+      if (typeof data.profile?.avatar === 'string' && data.profile.avatar) {
+        avatar.value = data.profile.avatar
+      } else {
+        avatar.value = DEFAULT_AVATAR
       }
-
-      avatar.value = data?.avatar ?? DEFAULT_AVATAR
     } catch {
-      errorMessage.value = 'Не удалось связаться с сервером. Проверьте подключение.'
+      // A missing profile or a transient API failure must not break the
+      // header; the user keeps the default avatar.
+      avatar.value = DEFAULT_AVATAR
     } finally {
       isLoading.value = false
     }

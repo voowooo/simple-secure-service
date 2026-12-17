@@ -4,8 +4,10 @@ import { DEFAULT_AVATAR } from '../lib/avatar'
 import type { Profile } from '../types/profile'
 
 export const MAX_BIO_LENGTH = 100
+export const MAX_DISPLAY_NAME_LENGTH = 40
 
 export interface ProfileDetailsInput {
+  displayName: string
   bio: string
   spotifyTrackUrl: string
 }
@@ -18,6 +20,8 @@ function toProfile(value: unknown): Profile | null {
 
   return {
     id: record.id,
+    display_name:
+      typeof record.display_name === 'string' ? record.display_name : '',
     avatar:
       typeof record.avatar === 'string' && record.avatar
         ? record.avatar
@@ -37,6 +41,9 @@ function getProfileErrorMessage(error: unknown, fallback: string): string {
     if (error.status === 400) {
       if (error.code === 'invalid_bio') {
         return `Описание не может быть длиннее ${MAX_BIO_LENGTH} символов.`
+      }
+      if (error.code === 'invalid_display_name') {
+        return `Имя не может быть длиннее ${MAX_DISPLAY_NAME_LENGTH} символов.`
       }
       if (error.code === 'invalid_spotify_url') {
         return 'Ссылка должна вести на один трек Spotify.'
@@ -105,6 +112,7 @@ export function useProfile() {
       const data = await apiRequest<{ profile?: unknown }>('/api/me/profile', {
         method: 'PUT',
         body: {
+          display_name: input.displayName,
           bio: input.bio,
           spotify_track_url: input.spotifyTrackUrl,
         },

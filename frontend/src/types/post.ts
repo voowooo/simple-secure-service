@@ -5,6 +5,7 @@ export interface Post {
   author_avatar?: string
   author_verified?: boolean
   content: string
+  image_url: string | null
   created_at: string
   updated_at: string
 }
